@@ -1,0 +1,6 @@
+{
+  "name": "Nirwana River Cafe & Resto",
+  "description": "Website resmi dan sistem pemesanan QR meja Nirwana River Cafe & Resto di Talagahiyang, Cipanas, Kabupaten Lebak, Banten.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
