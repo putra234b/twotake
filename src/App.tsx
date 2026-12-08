@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { DishDetailModal } from './components/DishDetailModal';
 import { Footer } from './components/Footer';
 import { Navbar, type AppView } from './components/Navbar';
+import { SplashScreen } from './components/SplashScreen';
 import { AdminPage } from './pages/AdminPage';
 import { CartPage } from './pages/CartPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { HomePage } from './pages/HomePage';
 import { MenuPage } from './pages/MenuPage';
-import type { CartItem, Category, MenuItem, RestaurantSettings, TableRecord } from './types';
+import type {
+  CartItem,
+  Category,
+  GalleryPhoto,
+  MenuItem,
+  RestaurantSettings,
+  TableRecord,
+} from './types';
 
 const DEFAULT_SETTINGS: RestaurantSettings = {
   restaurant_name: 'Nirwana River Cafe & Resto',
@@ -21,11 +30,7 @@ const DEFAULT_SETTINGS: RestaurantSettings = {
   production_url: '',
   deployment_mode: 'preview',
   logo_url: '',
-  qris_image_url: '',
   hero_image_url: '/src/assets/images/hero_nirwana_riverside_1796281821817.jpg',
-  payment_gateway_provider: 'none',
-  payment_gateway_mode: 'sandbox',
-  payment_gateway_enabled: '0',
 };
 
 function viewFromPath(pathname: string): AppView {
@@ -58,9 +63,19 @@ export default function App() {
     return viewFromPath(window.location.pathname);
   });
 
+  const [showSplash, setShowSplash] = useState<boolean>(() => {
+    if (window.location.pathname.startsWith('/admin')) return false;
+    try {
+      return !sessionStorage.getItem('nirwana_splash_seen_v1');
+    } catch {
+      return false;
+    }
+  });
+
   const [settings, setSettings] = useState<RestaurantSettings>(DEFAULT_SETTINGS);
   const [categories, setCategories] = useState<Category[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -93,25 +108,28 @@ export default function App() {
 
   const loadPublicData = useCallback(async () => {
     try {
-      const [settingsRes, categoriesRes, menuRes] = await Promise.all([
+      const [settingsRes, categoriesRes, menuRes, galleryRes] = await Promise.all([
         fetch('/api/settings'),
         fetch('/api/categories'),
         fetch('/api/menu'),
+        fetch('/api/gallery'),
       ]);
 
       if (!settingsRes.ok || !categoriesRes.ok || !menuRes.ok) {
         throw new Error('Gagal memuat data restoran.');
       }
 
-      const [settingsData, categoriesData, menuData] = await Promise.all([
+      const [settingsData, categoriesData, menuData, galleryData] = await Promise.all([
         settingsRes.json(),
         categoriesRes.json(),
         menuRes.json(),
+        galleryRes.ok ? galleryRes.json() : Promise.resolve([]),
       ]);
 
       setSettings((prev) => ({ ...prev, ...settingsData }));
       setCategories(categoriesData);
       setMenuItems(menuData);
+      setGalleryPhotos(Array.isArray(galleryData) ? galleryData : []);
       setLoadError('');
     } catch {
       setLoadError('Tidak dapat terhubung ke server restoran. Silakan muat ulang halaman.');
@@ -244,122 +262,151 @@ export default function App() {
     setCart((prev) => prev.filter((entry) => entry.cartKey !== cartKey));
   };
 
+  const handleSplashComplete = () => {
+    setShowSplash(false);
+    try {
+      sessionStorage.setItem('nirwana_splash_seen_v1', '1');
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cart.reduce((sum, item) => sum + item.menu.price * item.quantity, 0);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#1A241E]">
-      {currentView !== 'admin' && (
-        <Navbar
-          currentView={currentView}
-          onNavigate={navigate}
-          cartCount={cartCount}
-          settings={settings}
-          activeTable={activeTable}
-        />
-      )}
-
-      {tableError && currentView !== 'admin' && (
-        <div className="no-print border-b border-red-200 bg-red-50 px-4 py-2.5 text-center text-xs sm:text-sm text-red-800">
-          {tableError}
-        </div>
-      )}
-
-      {loadError && (
-        <div className="mx-auto max-w-4xl px-4 pt-6">
-          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-            {loadError}
-          </div>
-        </div>
-      )}
-
-      <main className="flex-1">
-        {loadingInitial ? (
-          <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 text-center text-sm text-[#5A6960]">
-            Memuat Nirwana River Cafe &amp; Resto...
-          </div>
-        ) : (
-          <>
-            {currentView === 'home' && (
-              <HomePage
-                settings={settings}
-                categories={categories}
-                menuItems={menuItems}
-                onNavigate={navigate}
-                onSelectCategory={(catId) => setSelectedCategoryId(catId)}
-                onSelectDish={(item) => setSelectedDish(item)}
-                onQuickAdd={(item) => handleAddToCart(item, 1)}
-              />
-            )}
-
-            {currentView === 'menu' && (
-              <MenuPage
-                categories={categories}
-                menuItems={menuItems}
-                selectedCategoryId={selectedCategoryId}
-                onSelectCategoryId={setSelectedCategoryId}
-                onSelectDish={(item) => setSelectedDish(item)}
-                onQuickAdd={(item) => handleAddToCart(item, 1)}
-                activeTable={activeTable}
-                cartCount={cartCount}
-                cartTotal={cartTotal}
-                onNavigate={navigate}
-              />
-            )}
-
-            {currentView === 'cart' && (
-              <CartPage
-                cart={cart}
-                activeTable={activeTable}
-                onUpdateQty={handleUpdateQty}
-                onUpdateNote={handleUpdateNote}
-                onRemoveItem={handleRemoveItem}
-                onNavigate={navigate}
-              />
-            )}
-
-            {currentView === 'checkout' && (
-              <CheckoutPage
-                cart={cart}
-                activeTable={activeTable}
-                settings={settings}
-                onOrderComplete={() => setCart([])}
-                onNavigate={navigate}
-              />
-            )}
-
-            {currentView === 'admin' && (
-              <AdminPage
-                settings={settings}
-                categories={categories}
-                menuItems={menuItems}
-                onRefreshPublicData={loadPublicData}
-                onSettingsUpdated={(next) => setSettings(next)}
-                onNavigateStorefront={(view) => navigate(view)}
-              />
-            )}
-          </>
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#1A241E]">
+        {showSplash && (
+          <SplashScreen
+            logoUrl={settings.logo_url}
+            restaurantName={settings.restaurant_name}
+            isAppReady={!loadingInitial}
+            onComplete={handleSplashComplete}
+          />
         )}
-      </main>
 
-      {currentView !== 'admin' && <Footer settings={settings} onNavigate={navigate} />}
+        {currentView !== 'admin' && (
+          <Navbar
+            currentView={currentView}
+            onNavigate={navigate}
+            cartCount={cartCount}
+            settings={settings}
+            activeTable={activeTable}
+          />
+        )}
 
-      {selectedDish && (
-        <DishDetailModal
-          item={selectedDish}
-          onClose={() => setSelectedDish(null)}
-          onAddToCart={handleAddToCart}
-        />
-      )}
+        {tableError && currentView !== 'admin' && (
+          <div className="no-print border-b border-red-200 bg-red-50 px-4 py-2.5 text-center text-xs sm:text-sm text-red-800">
+            {tableError}
+          </div>
+        )}
 
-      {toastText && (
-        <div
-          role="status"
-          className="no-print fixed top-20 right-4 z-50 rounded-xl border border-[#14452F]/25 bg-[#14452F] px-4 py-3 text-xs sm:text-sm font-medium text-white shadow-lg"
-        >
-          {toastText}
-        </div>
-      )}
-    </div>
+        {loadError && (
+          <div className="mx-auto max-w-4xl px-4 pt-6">
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+              {loadError}
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1">
+          {loadingInitial ? (
+            <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 text-center text-sm text-[#5A6960]">
+              Memuat Nirwana River Cafe &amp; Resto...
+            </div>
+          ) : (
+            <>
+              {currentView === 'home' && (
+                <HomePage
+                  settings={settings}
+                  categories={categories}
+                  menuItems={menuItems}
+                  galleryPhotos={galleryPhotos}
+                  galleryLoading={loadingInitial}
+                  onNavigate={navigate}
+                  onSelectCategory={(catId) => setSelectedCategoryId(catId)}
+                  onSelectDish={(item) => setSelectedDish(item)}
+                  onQuickAdd={(item) => handleAddToCart(item, 1)}
+                />
+              )}
+
+              {currentView === 'menu' && (
+                <MenuPage
+                  categories={categories}
+                  menuItems={menuItems}
+                  selectedCategoryId={selectedCategoryId}
+                  onSelectCategoryId={setSelectedCategoryId}
+                  onSelectDish={(item) => setSelectedDish(item)}
+                  onQuickAdd={(item) => handleAddToCart(item, 1)}
+                  activeTable={activeTable}
+                  cartCount={cartCount}
+                  cartTotal={cartTotal}
+                  onNavigate={navigate}
+                />
+              )}
+
+              {currentView === 'cart' && (
+                <CartPage
+                  cart={cart}
+                  activeTable={activeTable}
+                  onUpdateQty={handleUpdateQty}
+                  onUpdateNote={handleUpdateNote}
+                  onRemoveItem={handleRemoveItem}
+                  onNavigate={navigate}
+                />
+              )}
+
+              {currentView === 'checkout' && (
+                <CheckoutPage
+                  cart={cart}
+                  activeTable={activeTable}
+                  settings={settings}
+                  onOrderComplete={() => setCart([])}
+                  onNavigate={navigate}
+                />
+              )}
+
+              {currentView === 'admin' && (
+                <AdminPage
+                  settings={settings}
+                  categories={categories}
+                  menuItems={menuItems}
+                  onRefreshPublicData={loadPublicData}
+                  onSettingsUpdated={(next) => setSettings(next)}
+                  onNavigateStorefront={(view) => navigate(view)}
+                />
+              )}
+            </>
+          )}
+        </main>
+
+        {currentView !== 'admin' && <Footer settings={settings} onNavigate={navigate} />}
+
+        {selectedDish && (
+          <DishDetailModal
+            item={selectedDish}
+            onClose={() => setSelectedDish(null)}
+            onAddToCart={handleAddToCart}
+          />
+        )}
+
+        <AnimatePresence>
+          {toastText && (
+            <motion.div
+              key={toastText}
+              role="status"
+              initial={{ opacity: 0, y: -10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.96 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="no-print fixed top-20 right-4 z-50 rounded-xl border border-[#14452F]/25 bg-[#14452F] px-4 py-3 text-xs sm:text-sm font-medium text-white shadow-lg"
+            >
+              {toastText}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </MotionConfig>
   );
 }

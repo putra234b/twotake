@@ -1,5 +1,7 @@
-import { ArrowRight, Clock, MapPin, MessageCircle } from 'lucide-react';
-import type { Category, MenuItem, RestaurantSettings } from '../types';
+import { useState } from 'react';
+import { ArrowRight, Clock, Images, MapPin, MessageCircle, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import type { Category, GalleryPhoto, MenuItem, RestaurantSettings } from '../types';
 import { MenuCard } from '../components/MenuCard';
 import type { AppView } from '../components/Navbar';
 
@@ -7,42 +9,82 @@ interface HomePageProps {
   settings: RestaurantSettings;
   categories: Category[];
   menuItems: MenuItem[];
+  galleryPhotos: GalleryPhoto[];
+  galleryLoading?: boolean;
   onNavigate: (view: AppView, sectionId?: string) => void;
   onSelectCategory: (categoryId: number) => void;
   onSelectDish: (item: MenuItem) => void;
   onQuickAdd: (item: MenuItem) => void;
 }
 
-const GALLERY_PHOTOS = [
-  {
-    src: '/src/assets/images/riverside_dining_terrace_1796281823192.jpg',
-    alt: 'Teras bersantap tepi sungai Nirwana River Cafe & Resto',
-    caption: 'Teras Tepi Sungai Cipanas',
-    subtitle: 'Suasana sejuk terbuka di tepi aliran sungai alami',
-  },
-  {
-    src: '/src/assets/images/dish_grill_shabu_1796281822366.jpg',
-    alt: 'Sajian Paket Grill dan Shabu Nirwana River Cafe & Resto',
-    caption: 'Sajian Grill & Shabu Meja',
-    subtitle: 'Lengkap dengan kompor portabel dan pilihan saus khas',
-  },
-  {
-    src: '/src/assets/images/signature_cafe_drinks_1796281823868.jpg',
-    alt: 'Minuman segar dan kopi spesial Nirwana River Cafe & Resto',
-    caption: 'Racikan Kopi & Mocktail Segar',
-    subtitle: 'Pendamping bersantap dari sore hingga malam hari',
-  },
-];
+function GalleryCard({
+  photo,
+  index,
+  onOpen,
+}: {
+  photo: GalleryPhoto;
+  index: number;
+  onOpen: (photo: GalleryPhoto) => void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  return (
+    <motion.figure
+      initial={{ opacity: 0, y: 12 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.15 }}
+      transition={{ duration: 0.32, delay: Math.min(index * 0.06, 0.24), ease: [0.16, 1, 0.3, 1] }}
+      whileHover={{ y: -4 }}
+      whileTap={{ scale: 0.99 }}
+      onClick={() => onOpen(photo)}
+      className="group overflow-hidden rounded-2xl border border-[#E2E6DF] bg-white transition-shadow duration-200 hover:shadow-[0_12px_28px_-14px_rgba(20,69,47,0.22)] cursor-pointer"
+    >
+      <div className="relative aspect-[4/3] overflow-hidden bg-[#F2F4F0]">
+        {!loaded && !failed && <div className="absolute inset-0 skeleton-shimmer" aria-hidden="true" />}
+        {!failed ? (
+          <img
+            src={photo.image_url}
+            alt={photo.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+            className={`h-full w-full object-cover transition-all duration-300 group-hover:scale-[1.03] ${
+              loaded ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[#14452F]/45 px-4 text-center">
+            <Images className="h-7 w-7" />
+            <span className="text-xs font-medium">{photo.title}</span>
+          </div>
+        )}
+      </div>
+      <figcaption className="px-5 py-4 space-y-1">
+        <p className="font-display text-base font-semibold text-[#1A241E] group-hover:text-[#14452F] transition-colors">
+          {photo.title}
+        </p>
+        {photo.description && (
+          <p className="text-xs text-[#5A6960] leading-relaxed line-clamp-2">{photo.description}</p>
+        )}
+      </figcaption>
+    </motion.figure>
+  );
+}
 
 export function HomePage({
   settings,
   categories,
   menuItems,
+  galleryPhotos,
+  galleryLoading = false,
   onNavigate,
   onSelectCategory,
   onSelectDish,
   onQuickAdd,
 }: HomePageProps) {
+  const [activePhoto, setActivePhoto] = useState<GalleryPhoto | null>(null);
   const favorites = menuItems.filter((item) => item.is_favorite).slice(0, 6);
   const displayFavorites = favorites.length > 0 ? favorites : menuItems.slice(0, 6);
 
@@ -196,36 +238,111 @@ export function HomePage({
         </div>
       </section>
 
-      {/* Galeri Restoran */}
+      {/* Galeri Restoran (Dynamic & Animated) */}
       <section id="galeri" className="mx-auto max-w-6xl px-4 sm:px-6 scroll-mt-24">
-        <div className="max-w-xl mb-8">
-          <p className="text-xs font-semibold text-[#8C6D2E] mb-1.5">Suasana &amp; Kuliner</p>
-          <h2 className="font-display text-3xl font-semibold text-[#1A241E]">Galeri Restoran</h2>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+          <div className="max-w-xl">
+            <p className="text-xs font-semibold text-[#8C6D2E] mb-1.5">Suasana &amp; Kuliner</p>
+            <h2 className="font-display text-3xl font-semibold text-[#1A241E]">Galeri Restoran</h2>
+          </div>
+          {galleryPhotos.length > 0 && (
+            <p className="text-xs text-[#5A6960] font-mono tabular-nums">
+              {galleryPhotos.length} dokumentasi restoran
+            </p>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-          {GALLERY_PHOTOS.map((photo) => (
-            <figure
-              key={photo.src}
-              className="overflow-hidden rounded-2xl border border-[#E2E6DF] bg-white"
+        {galleryLoading ? (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="overflow-hidden rounded-2xl border border-[#E2E6DF] bg-white"
+              >
+                <div className="aspect-[4/3] skeleton-shimmer" />
+                <div className="px-5 py-4 space-y-2">
+                  <div className="h-4 w-2/3 rounded skeleton-shimmer" />
+                  <div className="h-3 w-full rounded skeleton-shimmer" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : galleryPhotos.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-[#E2E6DF] bg-white px-6 py-12 text-center space-y-2">
+            <Images className="mx-auto h-7 w-7 text-[#14452F]/40" />
+            <p className="font-display text-lg font-semibold text-[#1A241E]">
+              Galeri Restoran Segera Hadir
+            </p>
+            <p className="text-sm text-[#5A6960]">
+              Foto suasana restoran akan segera ditambahkan melalui dashboard pengelola.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {galleryPhotos.map((photo, idx) => (
+              <GalleryCard
+                key={photo.id}
+                photo={photo}
+                index={idx}
+                onOpen={setActivePhoto}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Gallery Lightbox Modal */}
+      <AnimatePresence>
+        {activePhoto && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setActivePhoto(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A241E]/75 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={activePhoto.title}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl overflow-hidden rounded-2xl border border-[#E2E6DF] bg-white shadow-2xl"
             >
-              <div className="aspect-[4/3] overflow-hidden bg-[#F2F4F0]">
+              <div className="relative aspect-[16/10] bg-[#F2F4F0]">
                 <img
-                  src={photo.src}
-                  alt={photo.alt}
-                  loading="lazy"
+                  src={activePhoto.image_url}
+                  alt={activePhoto.title}
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
+                <button
+                  type="button"
+                  onClick={() => setActivePhoto(null)}
+                  aria-label="Tutup foto galeri"
+                  className="absolute top-3 right-3 h-10 w-10 rounded-xl border border-white/40 bg-[#1A241E]/70 text-white flex items-center justify-center hover:bg-[#1A241E] transition-colors cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
               </div>
-              <figcaption className="px-5 py-4 space-y-0.5">
-                <p className="font-display text-base font-semibold text-[#1A241E]">{photo.caption}</p>
-                <p className="text-xs text-[#5A6960]">{photo.subtitle}</p>
-              </figcaption>
-            </figure>
-          ))}
-        </div>
-      </section>
+              <div className="px-6 py-5 space-y-1">
+                <h3 className="font-display text-xl font-semibold text-[#1A241E]">
+                  {activePhoto.title}
+                </h3>
+                {activePhoto.description && (
+                  <p className="text-sm text-[#5A6960] leading-relaxed">
+                    {activePhoto.description}
+                  </p>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Informasi Lokasi & Jam Operasional */}
       <section id="lokasi" className="mx-auto max-w-6xl px-4 sm:px-6 scroll-mt-24">

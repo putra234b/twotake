@@ -1,23 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import {
+  Banknote,
   CheckCircle2,
   Copy,
-  CreditCard,
-  ExternalLink,
+  Loader2,
   Lock,
-  Maximize2,
   MessageCircle,
-  QrCode,
-  RefreshCw,
-  ShieldCheck,
-  X,
+  Store,
+  Truck,
 } from 'lucide-react';
 import type {
   CartItem,
   OrderMethod,
   OrderRecord,
-  PaymentGatewayProvider,
-  PaymentMethod,
   PaymentStatus,
   RestaurantSettings,
   TableRecord,
@@ -26,6 +22,7 @@ import {
   buildWhatsAppOrderMessage,
   buildWhatsAppUrl,
   formatRupiah,
+  getCashPaymentLabelByOrderMethod,
   getOrderMethodLabel,
   getPaymentMethodLabel,
   getPaymentStatusLabel,
@@ -38,27 +35,6 @@ interface CheckoutPageProps {
   settings: RestaurantSettings;
   onOrderComplete: () => void;
   onNavigate: (view: AppView) => void;
-}
-
-interface PublicGatewayStatus {
-  provider: PaymentGatewayProvider;
-  mode: 'sandbox' | 'production';
-  enabled: boolean;
-  configured: boolean;
-}
-
-interface OrderPaymentTracking {
-  order_number: string;
-  total: number;
-  payment_method: PaymentMethod;
-  payment_status: PaymentStatus;
-  payment_provider: string;
-  status: string;
-  merchant_reference: string | null;
-  payment_url: string;
-  verified_at: string | null;
-  expires_at: string | null;
-  updated_at: string | null;
 }
 
 function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
@@ -93,44 +69,17 @@ export function CheckoutPage({
   const [manualTableCode, setManualTableCode] = useState('');
   const [availableTables, setAvailableTables] = useState<TableRecord[]>([]);
   const [deliveryAddress, setDeliveryAddress] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Gateway & enlarged QRIS state
-  const [gatewayStatus, setGatewayStatus] = useState<PublicGatewayStatus>({
-    provider: settings.payment_gateway_provider || 'none',
-    mode: settings.payment_gateway_mode || 'sandbox',
-    enabled: settings.payment_gateway_enabled === '1',
-    configured: false,
-  });
-  const [creatingGatewayTx, setCreatingGatewayTx] = useState(false);
-  const [gatewayError, setGatewayError] = useState('');
-  const [paymentTracking, setPaymentTracking] = useState<OrderPaymentTracking | null>(null);
-  const [checkingStatus, setCheckingStatus] = useState(false);
-  const [qrisZoomOpen, setQrisZoomOpen] = useState(false);
-  const [redirectOrderNumber] = useState<string>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('order')?.trim() || '';
-  });
-
   useEffect(() => {
     if (activeTable) {
       setOrderMethod('dine_in');
     }
   }, [activeTable]);
-
-  useEffect(() => {
-    fetch('/api/payments/public-status')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: PublicGatewayStatus | null) => {
-        if (data) setGatewayStatus(data);
-      })
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     fetch('/api/tables')
@@ -144,243 +93,18 @@ export function CheckoutPage({
       .catch(() => {});
   }, [activeTable, manualTableCode]);
 
-  const fetchOrderPaymentStatus = useCallback(async (orderNumber: string) => {
-    if (!orderNumber) return;
-    setCheckingStatus(true);
-    try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(orderNumber)}/payment`);
-      if (res.ok) {
-        const data = (await res.json()) as OrderPaymentTracking;
-        setPaymentTracking(data);
-        setConfirmedOrder((prev) =>
-          prev && prev.order_number === data.order_number
-            ? {
-                ...prev,
-                payment_status: data.payment_status,
-                payment_provider: data.payment_provider,
-              }
-            : prev
-        );
-      }
-    } finally {
-      setCheckingStatus(false);
-    }
-  }, []);
-
-  // Load tracking info if redirected back from payment gateway with ?order=NRW-...
-  useEffect(() => {
-    if (redirectOrderNumber && !confirmedOrder) {
-      fetchOrderPaymentStatus(redirectOrderNumber);
-    }
-  }, [redirectOrderNumber, confirmedOrder, fetchOrderPaymentStatus]);
-
-  const activeOrderNum = confirmedOrder?.order_number || paymentTracking?.order_number || '';
-  const activePaymentStatus: PaymentStatus =
-    paymentTracking?.payment_status || confirmedOrder?.payment_status || 'pending';
-
-  // Auto-poll payment status while pending for gateway/qris
-  useEffect(() => {
-    if (!activeOrderNum || activePaymentStatus !== 'pending') return;
-    const timer = setInterval(() => {
-      fetchOrderPaymentStatus(activeOrderNum);
-    }, 4500);
-    return () => clearInterval(timer);
-  }, [activeOrderNum, activePaymentStatus, fetchOrderPaymentStatus]);
-
-  const initGatewaySession = async (orderNumber: string) => {
-    setCreatingGatewayTx(true);
-    setGatewayError('');
-    try {
-      const res = await fetch('/api/payments/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order_number: orderNumber }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setGatewayError(data.error || 'Gagal membuat sesi pembayaran online.');
-        return;
-      }
-      await fetchOrderPaymentStatus(orderNumber);
-    } catch {
-      setGatewayError('Kesalahan jaringan saat menghubungi payment gateway.');
-    } finally {
-      setCreatingGatewayTx(false);
-    }
-  };
-
+  const effectiveOrderMethod: OrderMethod = activeTable ? 'dine_in' : orderMethod;
+  const cashLabel = getCashPaymentLabelByOrderMethod(effectiveOrderMethod);
   const subtotal = cart.reduce((sum, item) => sum + item.menu.price * item.quantity, 0);
-  const gatewayReady = gatewayStatus.enabled && gatewayStatus.configured && gatewayStatus.provider !== 'none';
-  const gatewayProviderName =
-    gatewayStatus.provider === 'midtrans'
-      ? 'Midtrans'
-      : gatewayStatus.provider === 'xendit'
-      ? 'Xendit'
-      : 'Payment Gateway';
-
-  const activeQrisAmount = confirmedOrder?.total ?? paymentTracking?.total ?? subtotal;
-  const activeQrisOrderNo = confirmedOrder?.order_number ?? paymentTracking?.order_number ?? '';
-
-  const qrisZoomModal = qrisZoomOpen && settings.qris_image_url && (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A241E]/75 backdrop-blur-xs p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Perbesar QRIS Pembayaran"
-    >
-      <div className="w-full max-w-md rounded-2xl border border-[#E2E6DF] bg-white p-6 sm:p-8 text-center space-y-5 shadow-2xl">
-        <div className="flex items-start justify-between gap-3">
-          <div className="text-left">
-            <p className="text-xs font-semibold text-[#8C6D2E]">QRIS Resmi Restoran</p>
-            <h3 className="font-display text-xl font-semibold text-[#1A241E]">
-              {settings.restaurant_name}
-            </h3>
-          </div>
-          <button
-            type="button"
-            onClick={() => setQrisZoomOpen(false)}
-            aria-label="Tutup tampilan perbesar QRIS"
-            className="h-9 w-9 rounded-lg border border-[#E2E6DF] flex items-center justify-center text-[#5A6960] hover:bg-[#F2F4F0] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="mx-auto inline-block rounded-2xl border-2 border-[#14452F]/20 bg-white p-5 sm:p-6">
-          <img
-            src={settings.qris_image_url}
-            alt="QRIS Nirwana River Cafe & Resto"
-            referrerPolicy="no-referrer"
-            className="h-72 w-72 sm:h-80 sm:w-80 object-contain bg-white"
-          />
-        </div>
-
-        <div className="rounded-xl border border-[#E2E6DF] bg-[#FAF9F6] px-4 py-3 space-y-1">
-          <p className="text-xs text-[#5A6960]">Nominal Pembayaran</p>
-          <p className="font-mono text-2xl font-bold text-[#14452F] tabular-nums">
-            {formatRupiah(activeQrisAmount)}
-          </p>
-          {activeQrisOrderNo && (
-            <p className="font-mono text-xs text-[#5A6960] tabular-nums">
-              Order: {activeQrisOrderNo}
-            </p>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setQrisZoomOpen(false)}
-          className="w-full min-h-[44px] rounded-xl bg-[#14452F] text-white text-sm font-semibold hover:bg-[#0E3423] cursor-pointer"
-        >
-          Tutup Tampilan Penuh
-        </button>
-      </div>
-    </div>
-  );
-
-  // Redirect return status view (?order=NRW-... without active cart state)
-  if (!confirmedOrder && redirectOrderNumber && paymentTracking) {
-    return (
-      <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6 pb-20">
-        {qrisZoomModal}
-        <div className="rounded-2xl border border-[#E2E6DF] bg-white p-6 sm:p-8 space-y-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-semibold text-[#8C6D2E]">Pelacakan Pembayaran</p>
-              <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1A241E] mt-0.5">
-                {paymentTracking.order_number}
-              </h1>
-            </div>
-            <PaymentStatusBadge status={paymentTracking.payment_status} />
-          </div>
-
-          <div className="rounded-xl border border-[#E2E6DF] bg-[#FAF9F6] p-5 space-y-3 text-sm">
-            <div className="flex justify-between gap-4">
-              <span className="text-[#5A6960]">Metode</span>
-              <span className="font-semibold text-[#1A241E]">
-                {getPaymentMethodLabel(paymentTracking.payment_method, paymentTracking.payment_provider)}
-              </span>
-            </div>
-            {paymentTracking.merchant_reference && (
-              <div className="flex justify-between gap-4">
-                <span className="text-[#5A6960]">Referensi Pembayaran</span>
-                <span className="font-mono text-xs text-[#1A241E]">
-                  {paymentTracking.merchant_reference}
-                </span>
-              </div>
-            )}
-            <div className="flex justify-between items-center pt-2 border-t border-[#E2E6DF]">
-              <span className="font-semibold text-[#1A241E]">Nominal Tagihan</span>
-              <span className="font-mono text-xl font-bold text-[#14452F] tabular-nums">
-                {formatRupiah(paymentTracking.total)}
-              </span>
-            </div>
-          </div>
-
-          {paymentTracking.payment_method === 'qris' && settings.qris_image_url && (
-            <div className="rounded-2xl border-2 border-[#14452F]/20 bg-white p-6 text-center space-y-4">
-              <p className="text-sm font-semibold text-[#14452F]">Pindai QRIS Restoran</p>
-              <div className="mx-auto inline-block rounded-2xl border border-[#E2E6DF] bg-white p-5">
-                <img
-                  src={settings.qris_image_url}
-                  alt="QRIS Nirwana River Cafe & Resto"
-                  referrerPolicy="no-referrer"
-                  className="h-72 w-72 object-contain bg-white"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => setQrisZoomOpen(true)}
-                className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-lg border border-[#E2E6DF] bg-[#FAF9F6] text-xs font-semibold text-[#14452F] hover:bg-[#F2F4F0] cursor-pointer"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-                <span>Perbesar QRIS</span>
-              </button>
-            </div>
-          )}
-
-          {paymentTracking.payment_method === 'gateway' &&
-            paymentTracking.payment_url &&
-            paymentTracking.payment_status === 'pending' && (
-              <a
-                href={paymentTracking.payment_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#14452F] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0E3423]"
-              >
-                <ExternalLink className="h-4 w-4" />
-                <span>Lanjutkan Pembayaran Online</span>
-              </a>
-            )}
-
-          <div className="flex flex-col sm:flex-row gap-3">
-            <button
-              type="button"
-              onClick={() => fetchOrderPaymentStatus(paymentTracking.order_number)}
-              disabled={checkingStatus}
-              className="flex-1 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#E2E6DF] bg-white px-4 py-2.5 text-sm font-semibold text-[#1A241E] hover:bg-[#F2F4F0] cursor-pointer"
-            >
-              <RefreshCw className={`h-4 w-4 ${checkingStatus ? 'animate-spin' : ''}`} />
-              <span>{checkingStatus ? 'Memeriksa...' : 'Perbarui Status Pembayaran'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('menu')}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#14452F] text-white text-sm font-semibold hover:bg-[#0E3423] cursor-pointer"
-            >
-              Kembali ke Menu
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   if (confirmedOrder) {
     const waMessage = buildWhatsAppOrderMessage(confirmedOrder, settings);
     const waUrl = buildWhatsAppUrl(settings.whatsapp_number, waMessage);
-    const displayedPaymentStatus = paymentTracking?.payment_status || confirmedOrder.payment_status;
-    const paymentUrl = paymentTracking?.payment_url || '';
+    const paymentLabel = getPaymentMethodLabel(
+      confirmedOrder.payment_method,
+      confirmedOrder.payment_provider,
+      confirmedOrder.order_method
+    );
 
     const handleCopy = async () => {
       try {
@@ -394,8 +118,12 @@ export function CheckoutPage({
 
     return (
       <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 pb-20">
-        {qrisZoomModal}
-        <div className="rounded-2xl border border-[#E2E6DF] bg-white p-6 sm:p-10 space-y-6">
+        <motion.div
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+          className="rounded-2xl border border-[#E2E6DF] bg-white p-6 sm:p-10 space-y-6"
+        >
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-4">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#14452F]/10 text-[#14452F]">
@@ -404,11 +132,7 @@ export function CheckoutPage({
               <div>
                 <p className="text-xs font-medium text-[#8C6D2E]">Pesanan Tersimpan</p>
                 <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1A241E]">
-                  {confirmedOrder.payment_method === 'gateway'
-                    ? 'Selesaikan Pembayaran Online'
-                    : confirmedOrder.payment_method === 'qris'
-                    ? 'Pindai QRIS & Konfirmasi WhatsApp'
-                    : 'Konfirmasi Pesanan via WhatsApp'}
+                  Konfirmasi Pesanan via WhatsApp
                 </h1>
                 <p className="mt-1.5 text-sm text-[#5A6960]">
                   Nomor pesanan Anda adalah{' '}
@@ -419,149 +143,28 @@ export function CheckoutPage({
                 </p>
               </div>
             </div>
-            <PaymentStatusBadge status={displayedPaymentStatus} />
+            <PaymentStatusBadge status={confirmedOrder.payment_status} />
           </div>
 
-          {/* Enlarged Dedicated QRIS Payment Section */}
-          {confirmedOrder.payment_method === 'qris' && (
-            <div className="rounded-2xl border-2 border-[#14452F]/25 bg-[#FAF9F6] p-6 sm:p-8 text-center space-y-5">
-              <div className="space-y-1">
-                <p className="text-xs font-semibold text-[#8C6D2E] uppercase tracking-wider">
-                  Pembayaran QRIS · {settings.restaurant_name}
-                </p>
-                <p className="text-xs sm:text-sm text-[#5A6960]">
-                  Pindai kode QRIS di bawah ini menggunakan aplikasi m-banking atau e-wallet Anda
-                </p>
-              </div>
-
-              {settings.qris_image_url ? (
-                <>
-                  <div className="mx-auto inline-block rounded-2xl border-2 border-[#E2E6DF] bg-white p-5 sm:p-6 shadow-xs">
-                    <img
-                      src={settings.qris_image_url}
-                      alt="QRIS Nirwana River Cafe & Resto"
-                      referrerPolicy="no-referrer"
-                      className="h-72 w-72 sm:h-80 sm:w-80 object-contain bg-white"
-                    />
-                  </div>
-
-                  <div className="mx-auto max-w-sm rounded-xl border border-[#14452F]/20 bg-white px-5 py-3.5 space-y-1">
-                    <p className="text-xs font-medium text-[#5A6960]">Total Nominal Pembayaran</p>
-                    <p className="font-mono text-2xl sm:text-3xl font-bold text-[#14452F] tabular-nums">
-                      {formatRupiah(confirmedOrder.total)}
-                    </p>
-                    <p className="font-mono text-xs text-[#5A6960] tabular-nums">
-                      No. Pesanan: {confirmedOrder.order_number}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setQrisZoomOpen(true)}
-                      className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl border border-[#14452F]/30 bg-white text-xs sm:text-sm font-semibold text-[#14452F] hover:bg-[#F2F4F0] cursor-pointer"
-                    >
-                      <Maximize2 className="h-4 w-4" />
-                      <span>Perbesar QRIS (Layar Penuh)</span>
-                    </button>
-                  </div>
-
-                  <p className="text-xs sm:text-sm text-[#5A6960] max-w-md mx-auto">
-                    Setelah berhasil transfer via QRIS, silakan kirim pesanan dan lampirkan bukti pembayaran melalui tombol WhatsApp di bawah agar kasir segera memverifikasi.
-                  </p>
-                </>
+          {/* Cash Payment Summary Banner */}
+          <div className="rounded-2xl border border-[#14452F]/25 bg-[#F2F4F0] p-5 flex items-start gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#14452F] text-white">
+              {confirmedOrder.order_method === 'delivery' ? (
+                <Truck className="h-5 w-5" />
               ) : (
-                <div className="rounded-xl border border-[#E2E6DF] bg-white p-5 text-sm text-[#5A6960] space-y-2">
-                  <p className="font-semibold text-[#1A241E]">
-                    Total Pembayaran: {formatRupiah(confirmedOrder.total)}
-                  </p>
-                  <p>
-                    Gambar QRIS belum diunggah oleh admin restoran. Silakan kirim pesanan ke WhatsApp untuk meminta kode QRIS dari kasir atau lakukan pembayaran di tempat.
-                  </p>
-                </div>
+                <Banknote className="h-5 w-5" />
               )}
             </div>
-          )}
-
-          {/* Dedicated Payment Gateway Session Box */}
-          {confirmedOrder.payment_method === 'gateway' && (
-            <div className="rounded-2xl border-2 border-[#14452F]/25 bg-[#FAF9F6] p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold text-[#8C6D2E]">
-                    {getPaymentMethodLabel(
-                      confirmedOrder.payment_method,
-                      paymentTracking?.payment_provider || confirmedOrder.payment_provider
-                    )}
-                  </p>
-                  <p className="font-mono text-2xl font-bold text-[#14452F] tabular-nums mt-0.5">
-                    {formatRupiah(confirmedOrder.total)}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <PaymentStatusBadge status={displayedPaymentStatus} />
-                  <button
-                    type="button"
-                    onClick={() => fetchOrderPaymentStatus(confirmedOrder.order_number)}
-                    disabled={checkingStatus}
-                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#E2E6DF] bg-white text-xs font-semibold text-[#1A241E] hover:bg-[#F2F4F0] cursor-pointer"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${checkingStatus ? 'animate-spin' : ''}`} />
-                    <span>Cek Status</span>
-                  </button>
-                </div>
-              </div>
-
-              {paymentTracking?.merchant_reference && (
-                <p className="text-xs font-mono text-[#5A6960]">
-                  Referensi Gateway: {paymentTracking.merchant_reference}
-                </p>
-              )}
-
-              {gatewayError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs sm:text-sm text-red-800">
-                  {gatewayError}
-                </div>
-              )}
-
-              {displayedPaymentStatus === 'pending' && (
-                <div className="flex flex-col sm:flex-row gap-3">
-                  {paymentUrl ? (
-                    <a
-                      href={paymentUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex-1 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#14452F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0E3423]"
-                    >
-                      <ExternalLink className="h-4 w-4" />
-                      <span>Bayar Sekarang via {gatewayProviderName}</span>
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={creatingGatewayTx}
-                      onClick={() => initGatewaySession(confirmedOrder.order_number)}
-                      className="flex-1 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#14452F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0E3423] disabled:opacity-60 cursor-pointer"
-                    >
-                      <CreditCard className="h-4 w-4" />
-                      <span>
-                        {creatingGatewayTx
-                          ? 'Membuat Tautan Pembayaran...'
-                          : `Buat Tautan Pembayaran ${gatewayProviderName}`}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <p className="text-xs text-[#5A6960] flex items-center gap-1.5">
-                <ShieldCheck className="h-4 w-4 text-[#14452F] shrink-0" />
-                <span>
-                  Status pembayaran diperbarui otomatis oleh callback/webhook resmi yang diverifikasi server.
-                </span>
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-[#8C6D2E]">Pembayaran Tunai</p>
+              <p className="text-sm sm:text-base font-semibold text-[#14452F]">{paymentLabel}</p>
+              <p className="text-xs sm:text-sm text-[#5A6960] leading-relaxed">
+                {confirmedOrder.order_method === 'delivery'
+                  ? 'Silakan siapkan pembayaran tunai saat kurir mengantarkan pesanan ke alamat Anda.'
+                  : 'Silakan lakukan pembayaran tunai langsung di kasir Nirwana River Cafe & Resto.'}
               </p>
             </div>
-          )}
+          </div>
 
           {/* Order Summary Breakdown */}
           <div className="rounded-xl border border-[#E2E6DF] bg-[#FAF9F6] p-5 space-y-3 text-sm">
@@ -572,7 +175,7 @@ export function CheckoutPage({
               </span>
             </div>
             <div className="flex justify-between gap-4">
-              <span className="text-[#5A6960]">Metode</span>
+              <span className="text-[#5A6960]">Metode Layanan</span>
               <span className="font-medium text-[#1A241E] text-right">
                 {getOrderMethodLabel(confirmedOrder.order_method)}
                 {confirmedOrder.table_code
@@ -582,22 +185,17 @@ export function CheckoutPage({
             </div>
             {confirmedOrder.delivery_address && (
               <div className="flex justify-between gap-4">
-                <span className="text-[#5A6960]">Alamat</span>
+                <span className="text-[#5A6960]">Alamat Pengantaran</span>
                 <span className="font-medium text-[#1A241E] text-right max-w-xs">
                   {confirmedOrder.delivery_address}
                 </span>
               </div>
             )}
             <div className="flex justify-between items-center gap-4">
-              <span className="text-[#5A6960]">Pembayaran</span>
+              <span className="text-[#5A6960]">Metode Pembayaran</span>
               <div className="flex items-center gap-2">
-                <span className="font-medium text-[#1A241E]">
-                  {getPaymentMethodLabel(
-                    confirmedOrder.payment_method,
-                    paymentTracking?.payment_provider || confirmedOrder.payment_provider
-                  )}
-                </span>
-                <PaymentStatusBadge status={displayedPaymentStatus} />
+                <span className="font-semibold text-[#14452F]">{paymentLabel}</span>
+                <PaymentStatusBadge status={confirmedOrder.payment_status} />
               </div>
             </div>
 
@@ -631,24 +229,26 @@ export function CheckoutPage({
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3">
-            <a
+            <motion.a
               href={waUrl}
               target="_blank"
               rel="noopener noreferrer"
+              whileTap={{ scale: 0.98 }}
               className="flex-1 inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#14452F] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0E3423] transition-colors"
             >
               <MessageCircle className="h-4 w-4" />
               <span>Kirim ke WhatsApp ({settings.whatsapp_display})</span>
-            </a>
+            </motion.a>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.98 }}
               onClick={handleCopy}
               className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[#E2E6DF] bg-white px-5 py-3 text-sm font-semibold text-[#1A241E] hover:bg-[#F2F4F0] transition-colors cursor-pointer"
             >
               <Copy className="h-4 w-4" />
               <span>{copied ? 'Tersalin' : 'Salin Rincian'}</span>
-            </button>
+            </motion.button>
           </div>
 
           <div className="pt-2 text-center">
@@ -656,7 +256,6 @@ export function CheckoutPage({
               type="button"
               onClick={() => {
                 setConfirmedOrder(null);
-                setPaymentTracking(null);
                 onNavigate('menu');
               }}
               className="text-sm font-medium text-[#14452F] hover:underline cursor-pointer"
@@ -664,7 +263,7 @@ export function CheckoutPage({
               Kembali ke Daftar Menu
             </button>
           </div>
-        </div>
+        </motion.div>
       </div>
     );
   }
@@ -695,7 +294,11 @@ export function CheckoutPage({
     e.preventDefault();
     setErrorMsg('');
 
-    const finalTableCode = activeTable ? activeTable.code : orderMethod === 'dine_in' ? manualTableCode : null;
+    const finalTableCode = activeTable
+      ? activeTable.code
+      : effectiveOrderMethod === 'dine_in'
+      ? manualTableCode
+      : null;
 
     setSubmitting(true);
     try {
@@ -705,10 +308,10 @@ export function CheckoutPage({
         body: JSON.stringify({
           customer_name: customerName,
           customer_whatsapp: customerWhatsapp,
-          order_method: activeTable ? 'dine_in' : orderMethod,
+          order_method: effectiveOrderMethod,
           table_code: finalTableCode,
-          delivery_address: orderMethod === 'delivery' ? deliveryAddress : null,
-          payment_method: paymentMethod,
+          delivery_address: effectiveOrderMethod === 'delivery' ? deliveryAddress : null,
+          payment_method: 'cod',
           notes,
           items: cart.map((entry) => ({
             menu_id: entry.menu.id,
@@ -725,15 +328,8 @@ export function CheckoutPage({
         return;
       }
 
-      const created = data as OrderRecord;
-      setConfirmedOrder(created);
+      setConfirmedOrder(data as OrderRecord);
       onOrderComplete();
-
-      if (created.payment_method === 'gateway') {
-        await initGatewaySession(created.order_number);
-      } else {
-        await fetchOrderPaymentStatus(created.order_number);
-      }
     } catch {
       setErrorMsg('Terjadi kesalahan jaringan saat memproses pesanan.');
     } finally {
@@ -743,7 +339,6 @@ export function CheckoutPage({
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 pb-20">
-      {qrisZoomModal}
       <div className="pb-6 border-b border-[#E2E6DF]">
         <p className="text-xs font-medium text-[#8C6D2E] mb-1">Langkah Terakhir</p>
         <h1 className="font-display text-3xl font-semibold text-[#1A241E]">Checkout Pesanan</h1>
@@ -817,7 +412,7 @@ export function CheckoutPage({
                   </span>
                 </div>
                 <p className="text-xs text-[#5A6960]">
-                  Nomor meja terdeteksi otomatis dari QR meja Anda dan akan langsung disertakan pada pesanan WhatsApp.
+                  Nomor meja terdeteksi otomatis dari QR meja Anda dan akan langsung disertakan pada pesanan kasir &amp; WhatsApp.
                 </p>
               </div>
             ) : (
@@ -826,13 +421,14 @@ export function CheckoutPage({
                   {(
                     [
                       { id: 'dine_in', label: 'Dine-In', desc: 'Makan di tempat' },
-                      { id: 'takeaway', label: 'Takeaway', desc: 'Ambil di kasir' },
+                      { id: 'takeaway', label: 'Take Away', desc: 'Ambil di kasir' },
                       { id: 'delivery', label: 'Delivery', desc: 'Pesan antar' },
                     ] as const
                   ).map((opt) => (
-                    <button
+                    <motion.button
                       key={opt.id}
                       type="button"
+                      whileTap={{ scale: 0.98 }}
                       onClick={() => setOrderMethod(opt.id)}
                       className={`min-h-[60px] rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
                         orderMethod === opt.id
@@ -842,7 +438,7 @@ export function CheckoutPage({
                     >
                       <p className="text-sm font-semibold">{opt.label}</p>
                       <p className="text-xs text-[#5A6960] mt-0.5">{opt.desc}</p>
-                    </button>
+                    </motion.button>
                   ))}
                 </div>
 
@@ -887,131 +483,45 @@ export function CheckoutPage({
             )}
           </section>
 
-          {/* Payment Method */}
-          <section className="rounded-xl border border-[#E2E6DF] bg-white p-6 space-y-5">
-            <h2 className="font-display text-xl font-semibold text-[#1A241E]">Metode Pembayaran</h2>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('cod')}
-                className={`min-h-[68px] rounded-xl border p-4 text-left transition-colors cursor-pointer ${
-                  paymentMethod === 'cod'
-                    ? 'border-[#14452F] bg-[#14452F]/5 text-[#14452F]'
-                    : 'border-[#E2E6DF] bg-white text-[#1A241E] hover:bg-[#FAF9F6]'
-                }`}
-              >
-                <p className="text-sm font-semibold">COD / Bayar di Kasir</p>
-                <p className="text-xs text-[#5A6960] mt-0.5">Tunai saat pesanan tiba atau di kasir</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('qris')}
-                className={`min-h-[68px] rounded-xl border p-4 text-left transition-colors cursor-pointer ${
-                  paymentMethod === 'qris'
-                    ? 'border-[#14452F] bg-[#14452F]/5 text-[#14452F]'
-                    : 'border-[#E2E6DF] bg-white text-[#1A241E] hover:bg-[#FAF9F6]'
-                }`}
-              >
-                <p className="text-sm font-semibold">QRIS Restoran</p>
-                <p className="text-xs text-[#5A6960] mt-0.5">Pindai QRIS diperbesar &amp; kirim bukti</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => gatewayReady && setPaymentMethod('gateway')}
-                disabled={!gatewayReady}
-                className={`min-h-[68px] rounded-xl border p-4 text-left transition-colors ${
-                  !gatewayReady
-                    ? 'border-[#E2E6DF] bg-[#FAF9F6] text-[#5A6960] opacity-70 cursor-not-allowed'
-                    : paymentMethod === 'gateway'
-                    ? 'border-[#14452F] bg-[#14452F]/5 text-[#14452F] cursor-pointer'
-                    : 'border-[#E2E6DF] bg-white text-[#1A241E] hover:bg-[#FAF9F6] cursor-pointer'
-                }`}
-              >
-                <p className="text-sm font-semibold flex items-center gap-1.5">
-                  <CreditCard className="h-3.5 w-3.5 shrink-0" />
-                  <span>Pembayaran Online</span>
-                </p>
-                <p className="text-xs text-[#5A6960] mt-0.5">
-                  {gatewayReady
-                    ? `Otomatis via ${gatewayProviderName} (${gatewayStatus.mode === 'production' ? 'Live' : 'Sandbox'})`
-                    : 'Gateway belum dikonfigurasi di server'}
-                </p>
-              </button>
+          {/* Cash-Only Payment Method */}
+          <section className="rounded-xl border border-[#E2E6DF] bg-white p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-xl font-semibold text-[#1A241E]">
+                Metode Pembayaran
+              </h2>
+              <span className="text-xs font-semibold text-[#14452F]">Pembayaran Tunai</span>
             </div>
 
-            {paymentMethod === 'qris' && (
-              <div className="rounded-2xl border-2 border-[#14452F]/20 bg-[#FAF9F6] p-6 text-center space-y-4">
-                {settings.qris_image_url ? (
-                  <>
-                    <div className="space-y-1">
-                      <p className="text-xs font-semibold text-[#8C6D2E] uppercase tracking-wider">
-                        QRIS Resmi · {settings.restaurant_name}
-                      </p>
-                      <p className="text-xs text-[#5A6960]">
-                        Nominal pembayaran mengikuti total pesanan secara otomatis
-                      </p>
-                    </div>
-
-                    <div className="mx-auto inline-block rounded-2xl border-2 border-[#E2E6DF] bg-white p-5 sm:p-6 shadow-xs">
-                      <img
-                        src={settings.qris_image_url}
-                        alt="QRIS Nirwana River Cafe & Resto"
-                        referrerPolicy="no-referrer"
-                        className="h-64 w-64 sm:h-72 sm:w-72 object-contain bg-white"
-                      />
-                    </div>
-
-                    <div className="mx-auto max-w-sm rounded-xl border border-[#14452F]/20 bg-white px-4 py-3">
-                      <p className="text-xs text-[#5A6960]">Total Pembayaran</p>
-                      <p className="font-mono text-2xl font-bold text-[#14452F] tabular-nums">
-                        {formatRupiah(subtotal)}
-                      </p>
-                    </div>
-
-                    <div className="flex justify-center">
-                      <button
-                        type="button"
-                        onClick={() => setQrisZoomOpen(true)}
-                        className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-xl border border-[#14452F]/25 bg-white text-xs font-semibold text-[#14452F] hover:bg-[#F2F4F0] cursor-pointer"
-                      >
-                        <Maximize2 className="h-3.5 w-3.5" />
-                        <span>Perbesar QRIS</span>
-                      </button>
-                    </div>
-
-                    <p className="text-xs text-[#5A6960] max-w-md mx-auto">
-                      Setelah menekan Konfirmasi Pesanan, kode QRIS juga akan tetap tampil besar bersama tautan kirim bukti ke WhatsApp kasir.
-                    </p>
-                  </>
+            <motion.div
+              key={effectiveOrderMethod}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.22 }}
+              className="rounded-xl border-2 border-[#14452F]/35 bg-[#F2F4F0] p-4 sm:p-5 flex items-start gap-3.5"
+            >
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#14452F] text-white">
+                {effectiveOrderMethod === 'delivery' ? (
+                  <Truck className="h-5 w-5" />
                 ) : (
-                  <div className="flex items-start gap-3 text-left text-sm text-[#5A6960]">
-                    <QrCode className="h-5 w-5 text-[#14452F] shrink-0 mt-0.5" />
-                    <p>
-                      Gambar QRIS belum diunggah oleh admin restoran. Anda tetap dapat memilih QRIS lalu meminta gambar QRIS langsung melalui chat WhatsApp kasir setelah konfirmasi pesanan.
-                    </p>
-                  </div>
+                  <Store className="h-5 w-5" />
                 )}
               </div>
-            )}
-
-            {paymentMethod === 'gateway' && gatewayReady && (
-              <div className="rounded-xl border border-[#14452F]/25 bg-[#F2F4F0] p-4 space-y-2 text-xs sm:text-sm text-[#1A241E]">
-                <p className="font-semibold text-[#14452F] flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 shrink-0" />
-                  <span>Pembayaran Online Terverifikasi Otomatis ({gatewayProviderName})</span>
-                </p>
-                <p className="text-[#5A6960]">
-                  Total tagihan{' '}
-                  <strong className="font-mono text-[#14452F] tabular-nums">
+              <div className="space-y-1 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm sm:text-base font-semibold text-[#14452F]">{cashLabel}</p>
+                  <span className="font-mono text-sm font-bold text-[#14452F] tabular-nums">
                     {formatRupiah(subtotal)}
-                  </strong>{' '}
-                  dihitung otomatis oleh server berdasarkan nomor pesanan dan hanya berubah status melalui callback webhook resmi.
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm text-[#5A6960] leading-relaxed">
+                  {effectiveOrderMethod === 'delivery'
+                    ? 'Pembayaran dilakukan secara tunai (COD) kepada kurir saat pesanan tiba di lokasi Anda.'
+                    : effectiveOrderMethod === 'takeaway'
+                    ? 'Pembayaran dilakukan secara tunai langsung di kasir saat mengambil pesanan Take Away Anda.'
+                    : 'Pembayaran dilakukan secara tunai langsung di kasir Nirwana River Cafe & Resto.'}
                 </p>
               </div>
-            )}
+            </motion.div>
           </section>
 
           {/* Additional Notes */}
@@ -1059,6 +569,10 @@ export function CheckoutPage({
 
             <div className="border-t border-[#E2E6DF] pt-4 space-y-2 text-sm">
               <div className="flex justify-between text-[#5A6960]">
+                <span>Metode Pembayaran</span>
+                <span className="font-medium text-[#14452F]">{cashLabel}</span>
+              </div>
+              <div className="flex justify-between text-[#5A6960]">
                 <span>Subtotal</span>
                 <span className="font-mono tabular-nums text-[#1A241E]">
                   {formatRupiah(subtotal)}
@@ -1072,14 +586,19 @@ export function CheckoutPage({
               </div>
             </div>
 
-            <button
+            <motion.button
               type="submit"
               disabled={submitting}
+              whileTap={{ scale: 0.98 }}
               className="flex w-full min-h-[50px] items-center justify-center gap-2 rounded-lg bg-[#14452F] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0E3423] transition-colors disabled:opacity-60 cursor-pointer"
             >
-              <MessageCircle className="h-4 w-4" />
+              {submitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <MessageCircle className="h-4 w-4" />
+              )}
               <span>{submitting ? 'Menyimpan Pesanan...' : 'Konfirmasi Pesanan'}</span>
-            </button>
+            </motion.button>
 
             <p className="text-xs text-[#5A6960] text-center leading-relaxed">
               Pesanan dicatat langsung ke sistem kasir restoran &amp; siap dikonfirmasi via WhatsApp {settings.whatsapp_display}.

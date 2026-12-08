@@ -34,9 +34,18 @@ export interface TableRecord {
 export type OrderMethod = 'dine_in' | 'takeaway' | 'delivery';
 export type PaymentMethod = 'cod' | 'qris' | 'gateway';
 export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'expired';
-export type PaymentGatewayProvider = 'none' | 'midtrans' | 'xendit';
 export type DeploymentMode = 'preview' | 'production';
 export type OrderStatus = 'pending' | 'confirmed' | 'preparing' | 'ready' | 'completed' | 'cancelled';
+
+export interface GalleryPhoto {
+  id: number;
+  title: string;
+  description: string;
+  image_url: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface OrderItemSnapshot {
   menu_id: number;
@@ -69,40 +78,6 @@ export interface OrderRecord {
   created_at: string;
 }
 
-export interface PaymentTransactionRecord {
-  id: number;
-  order_id: number;
-  order_number: string;
-  provider: string;
-  external_transaction_id: string;
-  merchant_reference: string;
-  amount: number;
-  currency: string;
-  payment_status: PaymentStatus;
-  payment_channel: string;
-  payment_url: string;
-  snap_token: string;
-  verified_at: string | null;
-  expires_at: string | null;
-  created_at: string;
-  updated_at: string;
-  customer_name?: string;
-  table_code?: string | null;
-}
-
-export interface PaymentGatewayStatusInfo {
-  provider: PaymentGatewayProvider;
-  mode: 'sandbox' | 'production';
-  enabled: boolean;
-  configured: boolean;
-  has_server_key: boolean;
-  has_client_key: boolean;
-  has_webhook_token: boolean;
-  midtrans_webhook_url: string;
-  xendit_webhook_url: string;
-  missing_env_vars: string[];
-}
-
 export interface CartItem {
   cartKey: string;
   menu: MenuItem;
@@ -122,11 +97,7 @@ export interface RestaurantSettings {
   production_url: string;
   deployment_mode: DeploymentMode;
   logo_url: string;
-  qris_image_url: string;
   hero_image_url: string;
-  payment_gateway_provider: PaymentGatewayProvider;
-  payment_gateway_mode: 'sandbox' | 'production';
-  payment_gateway_enabled: string;
 }
 
 export interface DailySalesPoint {

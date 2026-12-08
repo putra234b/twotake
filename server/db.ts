@@ -95,6 +95,16 @@ export function initDatabase() {
       password_hash TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS gallery_photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   // Safe non-destructive schema migrations for existing SQLite databases
@@ -496,16 +506,43 @@ function seedInitialData() {
     production_url: '',
     deployment_mode: 'preview',
     logo_url: '',
-    qris_image_url: '',
     hero_image_url: '/src/assets/images/hero_nirwana_riverside_1796281821817.jpg',
-    payment_gateway_provider: 'none',
-    payment_gateway_mode: 'sandbox',
-    payment_gateway_enabled: '0',
   };
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [key, value] of Object.entries(defaultSettings)) {
     insertSetting.run(key, value);
+  }
+
+  // Seed initial gallery photos only when table is empty (never overwrite admin edits)
+  const galleryCountRow = db.prepare('SELECT COUNT(*) as cnt FROM gallery_photos').get() as { cnt: number };
+  if (galleryCountRow.cnt === 0) {
+    const insertGallery = db.prepare(
+      'INSERT INTO gallery_photos (title, description, image_url, sort_order) VALUES (?, ?, ?, ?)'
+    );
+    const defaultGallery: Array<[string, string, string, number]> = [
+      [
+        'Teras Tepi Sungai Cipanas',
+        'Suasana sejuk terbuka di tepi aliran sungai alami',
+        '/src/assets/images/riverside_dining_terrace_1796281823192.jpg',
+        1,
+      ],
+      [
+        'Sajian Grill & Shabu Meja',
+        'Lengkap dengan kompor portabel dan pilihan saus khas',
+        '/src/assets/images/dish_grill_shabu_1796281822366.jpg',
+        2,
+      ],
+      [
+        'Racikan Kopi & Mocktail Segar',
+        'Pendamping bersantap dari sore hingga malam hari',
+        '/src/assets/images/signature_cafe_drinks_1796281823868.jpg',
+        3,
+      ],
+    ];
+    for (const [title, description, imageUrl, sortOrder] of defaultGallery) {
+      insertGallery.run(title, description, imageUrl, sortOrder);
+    }
   }
 }
 

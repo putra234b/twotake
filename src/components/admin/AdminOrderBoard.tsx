@@ -254,7 +254,7 @@ function TransactionCard({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-[#1A241E]">Pembayaran:</span>{' '}
-          <span>{getPaymentMethodLabel(order.payment_method, order.payment_provider)}</span>
+          <span>{getPaymentMethodLabel(order.payment_method, order.payment_provider, order.order_method)}</span>
           <PaymentStatusBadge status={order.payment_status} />
         </div>
         {order.delivery_address && (
@@ -519,38 +519,31 @@ export function AdminOrderBoard({
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <span className="text-xs text-[#5A6960]">
-                  {getPaymentMethodLabel(currentOrder.payment_method, currentOrder.payment_provider)}
+                  {getPaymentMethodLabel(currentOrder.payment_method, currentOrder.payment_provider, currentOrder.order_method)}
                 </span>
                 <PaymentStatusBadge status={currentOrder.payment_status} />
               </div>
               {onConfirmManualPayment && (
-                currentOrder.payment_method === 'gateway' ||
-                ['midtrans', 'xendit'].includes(currentOrder.payment_provider) ? (
-                  <p className="mt-1.5 text-[11px] text-[#5A6960]">
-                    Status pembayaran gateway diperbarui otomatis melalui callback webhook resmi.
-                  </p>
-                ) : (
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {currentOrder.payment_status !== 'paid' && (
-                      <button
-                        type="button"
-                        onClick={() => onConfirmManualPayment(currentOrder.id, 'paid')}
-                        className="px-2.5 py-1 rounded-md bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer"
-                      >
-                        Verifikasi Lunas (Kasir)
-                      </button>
-                    )}
-                    {currentOrder.payment_status === 'paid' && (
-                      <button
-                        type="button"
-                        onClick={() => onConfirmManualPayment(currentOrder.id, 'pending')}
-                        className="px-2.5 py-1 rounded-md border border-[#E2E6DF] bg-white text-[11px] font-medium text-[#5A6960] hover:bg-[#F2F4F0] cursor-pointer"
-                      >
-                        Ubah ke Menunggu
-                      </button>
-                    )}
-                  </div>
-                )
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {currentOrder.payment_status !== 'paid' && (
+                    <button
+                      type="button"
+                      onClick={() => onConfirmManualPayment(currentOrder.id, 'paid')}
+                      className="px-2.5 py-1 rounded-md bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer"
+                    >
+                      Konfirmasi Tunai Lunas
+                    </button>
+                  )}
+                  {currentOrder.payment_status === 'paid' && (
+                    <button
+                      type="button"
+                      onClick={() => onConfirmManualPayment(currentOrder.id, 'pending')}
+                      className="px-2.5 py-1 rounded-md border border-[#E2E6DF] bg-white text-[11px] font-medium text-[#5A6960] hover:bg-[#F2F4F0] cursor-pointer"
+                    >
+                      Ubah ke Menunggu
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             {currentOrder.delivery_address && (

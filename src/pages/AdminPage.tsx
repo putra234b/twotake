@@ -4,18 +4,17 @@ import {
   BarChart3,
   Bell,
   ClipboardList,
-  Copy,
-  CreditCard,
+  Download,
   ExternalLink,
   FolderKanban,
   Globe,
+  Images,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu as MenuIcon,
   QrCode,
   Settings,
-  ShieldCheck,
   Table2,
   Upload,
   UtensilsCrossed,
@@ -27,18 +26,17 @@ import type {
   AdminStats,
   Category,
   DeploymentMode,
+  GalleryPhoto,
   MenuItem,
   OrderRecord,
   OrderStatus,
-  PaymentGatewayProvider,
-  PaymentGatewayStatusInfo,
-  PaymentTransactionRecord,
   RestaurantSettings,
   TableRecord,
 } from '../types';
 import type { AppView } from '../components/Navbar';
 import { BrandLogo } from '../components/BrandLogo';
 import { AdminCategoryManager } from '../components/admin/AdminCategoryManager';
+import { AdminGalleryManager } from '../components/admin/AdminGalleryManager';
 import { AdminMenuManager } from '../components/admin/AdminMenuManager';
 import { AdminOrderBoard } from '../components/admin/AdminOrderBoard';
 import { AdminOverview } from '../components/admin/AdminOverview';
@@ -60,6 +58,7 @@ type AdminTab =
   | 'orders'
   | 'menu'
   | 'categories'
+  | 'gallery'
   | 'tables'
   | 'qr'
   | 'reports'
@@ -117,8 +116,7 @@ export function AdminPage({
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [tables, setTables] = useState<TableRecord[]>([]);
-  const [transactions, setTransactions] = useState<PaymentTransactionRecord[]>([]);
-  const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatusInfo | null>(null);
+  const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>([]);
   const [focusTableCode, setFocusTableCode] = useState<string | null>(null);
 
   // Real-Time WebSocket & notification state
@@ -132,10 +130,10 @@ export function AdminPage({
   const [settingsForm, setSettingsForm] = useState<RestaurantSettings>(settings);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [copiedWebhook, setCopiedWebhook] = useState<string>('');
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [pwNotice, setPwNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [downloadingVpsZip, setDownloadingVpsZip] = useState(false);
 
   useEffect(() => {
     setSettingsForm(settings);
@@ -156,15 +154,19 @@ export function AdminPage({
   const loadAdminData = useCallback(async () => {
     if (!authToken) return;
     const headers = { Authorization: `Bearer ${authToken}` };
-    const [statsRes, ordersRes, tablesRes, txRes, gwRes] = await Promise.all([
+    const [statsRes, ordersRes, tablesRes, galleryRes] = await Promise.all([
       fetch('/api/admin/stats', { headers }),
       fetch('/api/admin/orders', { headers }),
       fetch('/api/admin/tables', { headers }),
-      fetch('/api/admin/transactions', { headers }),
-      fetch('/api/admin/payment-gateway/status', { headers }),
+      fetch('/api/admin/gallery', { headers }),
     ]);
 
-    if (statsRes.status === 401 || ordersRes.status === 401 || tablesRes.status === 401) {
+    if (
+      statsRes.status === 401 ||
+      ordersRes.status === 401 ||
+      tablesRes.status === 401 ||
+      galleryRes.status === 401
+    ) {
       setAuthToken('');
       setAdminUser('');
       return;
@@ -179,11 +181,8 @@ export function AdminPage({
     if (tablesRes.ok) {
       setTables(await tablesRes.json());
     }
-    if (txRes.ok) {
-      setTransactions(await txRes.json());
-    }
-    if (gwRes.ok) {
-      setGatewayStatus(await gwRes.json());
+    if (galleryRes.ok) {
+      setGalleryPhotos(await galleryRes.json());
     }
   }, [authToken]);
 
@@ -254,6 +253,9 @@ export function AdminPage({
             const updated = msg.data as OrderRecord;
             setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
             loadAdminData();
+          } else if (msg.type === 'gallery:updated') {
+            loadAdminData();
+            onRefreshPublicData();
           } else if (msg.type === 'payment:updated' || msg.type === 'table:updated') {
             loadAdminData();
           }
@@ -282,7 +284,7 @@ export function AdminPage({
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
-  }, [authToken, loadAdminData, loadStatsOnly]);
+  }, [authToken, loadAdminData, loadStatsOnly, onRefreshPublicData]);
 
   const handleRefreshAll = async () => {
     await Promise.all([onRefreshPublicData(), loadAdminData()]);
@@ -388,7 +390,7 @@ export function AdminPage({
     }
   };
 
-  const handleAssetUpload = async (field: 'logo_url' | 'qris_image_url' | 'hero_image_url', file: File) => {
+  const handleAssetUpload = async (field: 'logo_url' | 'hero_image_url', file: File) => {
     setSettingsNotice(null);
     const fd = new FormData();
     fd.append('file', file);
@@ -425,27 +427,11 @@ export function AdminPage({
         return;
       }
       onSettingsUpdated(data);
-      const gwRes = await fetch('/api/admin/payment-gateway/status', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (gwRes.ok) {
-        setGatewayStatus(await gwRes.json());
-      }
       setSettingsNotice({ type: 'ok', text: 'Pengaturan restoran berhasil diperbarui.' });
     } catch {
       setSettingsNotice({ type: 'err', text: 'Kesalahan jaringan saat menyimpan pengaturan.' });
     } finally {
       setSavingSettings(false);
-    }
-  };
-
-  const handleCopyWebhookUrl = async (label: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedWebhook(label);
-      setTimeout(() => setCopiedWebhook(''), 2000);
-    } catch {
-      setCopiedWebhook('');
     }
   };
 
@@ -471,6 +457,44 @@ export function AdminPage({
       setPwNotice({ type: 'ok', text: 'Password admin berhasil diperbarui.' });
     } catch {
       setPwNotice({ type: 'err', text: 'Kesalahan jaringan.' });
+    }
+  };
+
+  const handleDownloadVpsZip = async () => {
+    setDownloadingVpsZip(true);
+    setSettingsNotice(null);
+    try {
+      const res = await fetch('/api/admin/export-vps-zip', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setSettingsNotice({
+          type: 'err',
+          text: data.error || 'Gagal mengunduh file ZIP deployment VPS.',
+        });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'nirwana-river-cafe-resto-vps.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setSettingsNotice({
+        type: 'ok',
+        text: 'Paket ZIP deployment VPS berhasil diunduh (tanpa node_modules, database produksi, uploads, & rahasia).',
+      });
+    } catch {
+      setSettingsNotice({
+        type: 'err',
+        text: 'Kesalahan jaringan saat mengunduh paket ZIP VPS.',
+      });
+    } finally {
+      setDownloadingVpsZip(false);
     }
   };
 
@@ -518,7 +542,7 @@ export function AdminPage({
               </p>
             ) : (
               <p className="text-sm text-[#5A6960] leading-relaxed">
-                Masuk dengan kredensial admin untuk memantau pesanan real-time, mengelola menu, Meja 1–16, QR Code, laporan penjualan, dan pengaturan QRIS.
+                Masuk dengan kredensial admin untuk memantau pesanan real-time, mengelola menu, galeri restoran, Meja 1–16, QR Code, laporan penjualan, dan pengaturan operasional.
               </p>
             )}
 
@@ -620,12 +644,13 @@ export function AdminPage({
       icon: ClipboardList,
       badge: pendingOrdersCount > 0 ? pendingOrdersCount : activeOrdersCount > 0 ? activeOrdersCount : undefined,
     },
-    { id: 'menu', label: 'Menu', desc: 'Katalog 95 menu & stok', icon: UtensilsCrossed },
+    { id: 'menu', label: 'Menu', desc: 'Katalog menu & stok', icon: UtensilsCrossed },
     { id: 'categories', label: 'Kategori', desc: 'Struktur kategori menu', icon: FolderKanban },
+    { id: 'gallery', label: 'Galeri', desc: 'Foto galeri restoran', icon: Images },
     { id: 'tables', label: 'Meja 1–16', desc: 'Status & kapasitas meja', icon: Table2 },
     { id: 'qr', label: 'QR Code', desc: 'Generator & cetak kartu', icon: QrCode },
-    { id: 'reports', label: 'Laporan', desc: 'Omzet & riwayat transaksi', icon: BarChart3 },
-    { id: 'settings', label: 'Pengaturan', desc: 'Identitas, QRIS & akun', icon: Settings },
+    { id: 'reports', label: 'Laporan', desc: 'Omzet & riwayat pesanan', icon: BarChart3 },
+    { id: 'settings', label: 'Pengaturan', desc: 'Identitas, jam buka & domain QR', icon: Settings },
   ];
 
   const activeNav = navItems.find((n) => n.id === activeTab)!;
@@ -868,6 +893,14 @@ export function AdminPage({
             />
           )}
 
+          {activeTab === 'gallery' && (
+            <AdminGalleryManager
+              authToken={authToken}
+              photos={galleryPhotos}
+              onRefresh={handleRefreshAll}
+            />
+          )}
+
           {activeTab === 'tables' && (
             <AdminTableManager
               authToken={authToken}
@@ -891,7 +924,7 @@ export function AdminPage({
           )}
 
           {activeTab === 'reports' && (
-            <AdminReportsPage orders={orders} transactions={transactions} />
+            <AdminReportsPage orders={orders} />
           )}
 
           {activeTab === 'settings' && (
@@ -915,7 +948,7 @@ export function AdminPage({
                 <div>
                   <p className="text-xs font-medium text-[#8C6D2E]">Profil &amp; Operasional</p>
                   <h2 className="font-display text-2xl font-semibold text-[#1A241E] mt-0.5">
-                    Identitas Restoran, Pembayaran QRIS &amp; Domain Produksi
+                    Identitas Restoran, Jam Buka &amp; Domain Produksi
                   </h2>
                 </div>
 
@@ -1077,164 +1110,8 @@ export function AdminPage({
                   </div>
                 </div>
 
-                {/* Payment Gateway Architecture Configuration (Midtrans / Xendit) */}
-                <div className="rounded-xl border border-[#E2E6DF] bg-[#FAF9F6] p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <CreditCard className="h-4 w-4 text-[#14452F]" />
-                      <h3 className="font-display text-lg font-semibold text-[#1A241E]">
-                        Persiapan &amp; Integrasi Payment Gateway (Midtrans / Xendit)
-                      </h3>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => selectTab('reports')}
-                      className="text-xs font-semibold text-[#14452F] hover:underline self-start sm:self-auto cursor-pointer"
-                    >
-                      Lihat Riwayat Pembayaran &rarr;
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A241E] mb-1.5">
-                        Penyedia Payment Gateway
-                      </label>
-                      <select
-                        value={settingsForm.payment_gateway_provider || 'none'}
-                        onChange={(e) =>
-                          setSettingsForm({
-                            ...settingsForm,
-                            payment_gateway_provider: e.target.value as PaymentGatewayProvider,
-                          })
-                        }
-                        className="w-full min-h-[42px] rounded-xl border border-[#E2E6DF] bg-white px-3.5 py-2 text-sm"
-                      >
-                        <option value="none">Belum Aktif (COD &amp; QRIS Manual)</option>
-                        <option value="midtrans">Midtrans (Snap API)</option>
-                        <option value="xendit">Xendit (Invoices API)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A241E] mb-1.5">
-                        Mode Lingkungan
-                      </label>
-                      <select
-                        value={settingsForm.payment_gateway_mode || 'sandbox'}
-                        onChange={(e) =>
-                          setSettingsForm({
-                            ...settingsForm,
-                            payment_gateway_mode: e.target.value as 'sandbox' | 'production',
-                          })
-                        }
-                        className="w-full min-h-[42px] rounded-xl border border-[#E2E6DF] bg-white px-3.5 py-2 text-sm"
-                      >
-                        <option value="sandbox">Sandbox (Uji Coba Developer)</option>
-                        <option value="production">Production (Transaksi Nyata)</option>
-                      </select>
-                    </div>
-
-                    <div className="flex items-end">
-                      <label className="flex items-center gap-2.5 w-full min-h-[42px] rounded-xl border border-[#E2E6DF] bg-white px-3.5 py-2 text-xs font-semibold text-[#1A241E] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={settingsForm.payment_gateway_enabled === '1'}
-                          onChange={(e) =>
-                            setSettingsForm({
-                              ...settingsForm,
-                              payment_gateway_enabled: e.target.checked ? '1' : '0',
-                            })
-                          }
-                          className="h-4 w-4 accent-[#14452F]"
-                        />
-                        <span>Aktifkan Opsi Pembayaran Online</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  {gatewayStatus && (
-                    <div className="rounded-xl border border-[#E2E6DF] bg-white p-4 space-y-3 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-[#1A241E] flex items-center gap-1.5">
-                          <ShieldCheck className="h-4 w-4 text-[#14452F]" />
-                          <span>Status Kesiapan Server Gateway:</span>
-                        </span>
-                        <span
-                          className={`px-2.5 py-0.5 rounded-md border font-semibold ${
-                            gatewayStatus.configured && gatewayStatus.enabled
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                              : 'border-amber-200 bg-amber-50 text-amber-800'
-                          }`}
-                        >
-                          {gatewayStatus.configured && gatewayStatus.enabled
-                            ? `Terhubung (${gatewayStatus.provider.toUpperCase()} · ${gatewayStatus.mode})`
-                            : 'Menunggu Kredensial Environment Server'}
-                        </span>
-                      </div>
-
-                      {gatewayStatus.missing_env_vars.length > 0 && (
-                        <p className="text-[#5A6960]">
-                          Demi keamanan, API Key &amp; Webhook Token dibaca langsung dari Secrets server (bukan disimpan di frontend):{' '}
-                          <span className="font-mono font-semibold text-[#1A241E]">
-                            {gatewayStatus.missing_env_vars.join(', ')}
-                          </span>
-                        </p>
-                      )}
-
-                      <div className="grid grid-cols-1 gap-2 pt-2 border-t border-[#E2E6DF] sm:grid-cols-2">
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E6DF] bg-[#FAF9F6] px-3 py-2">
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-semibold text-[#5A6960]">Webhook Midtrans</p>
-                            <p className="font-mono text-[11px] text-[#1A241E] truncate">
-                              {gatewayStatus.midtrans_webhook_url}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleCopyWebhookUrl('midtrans', gatewayStatus.midtrans_webhook_url)
-                            }
-                            className="shrink-0 p-1.5 rounded-md border border-[#E2E6DF] bg-white text-[#14452F] hover:bg-[#F2F4F0] cursor-pointer"
-                            title="Salin Webhook Midtrans"
-                          >
-                            {copiedWebhook === 'midtrans' ? (
-                              <span className="text-[10px] font-semibold px-1">OK</span>
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E6DF] bg-[#FAF9F6] px-3 py-2">
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-semibold text-[#5A6960]">Webhook Xendit</p>
-                            <p className="font-mono text-[11px] text-[#1A241E] truncate">
-                              {gatewayStatus.xendit_webhook_url}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleCopyWebhookUrl('xendit', gatewayStatus.xendit_webhook_url)
-                            }
-                            className="shrink-0 p-1.5 rounded-md border border-[#E2E6DF] bg-white text-[#14452F] hover:bg-[#F2F4F0] cursor-pointer"
-                            title="Salin Webhook Xendit"
-                          >
-                            {copiedWebhook === 'xendit' ? (
-                              <span className="text-[10px] font-semibold px-1">OK</span>
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Logo, Enlarged QRIS & Hero Image Upload Areas */}
-                <div className="grid grid-cols-1 gap-6 md:grid-cols-3 pt-4 border-t border-[#E2E6DF]">
+                {/* Logo & Hero Image Upload Areas */}
+                <div className="grid grid-cols-1 gap-6 md:grid-cols-2 pt-4 border-t border-[#E2E6DF]">
                   <div className="space-y-2.5">
                     <label className="block text-sm font-semibold text-[#1A241E]">
                       Logo Asli Restoran
@@ -1264,39 +1141,6 @@ export function AdminPage({
 
                   <div className="space-y-2.5">
                     <label className="block text-sm font-semibold text-[#1A241E]">
-                      Gambar QRIS Pembayaran (Diperbesar)
-                    </label>
-                    {settingsForm.qris_image_url ? (
-                      <div className="inline-block rounded-2xl border-2 border-[#14452F]/20 bg-white p-3">
-                        <img
-                          src={settingsForm.qris_image_url}
-                          alt="Preview QRIS"
-                          referrerPolicy="no-referrer"
-                          className="h-40 w-40 object-contain bg-white"
-                        />
-                      </div>
-                    ) : (
-                      <div className="h-36 w-36 rounded-xl border border-dashed border-[#E2E6DF] bg-[#FAF9F6] flex items-center justify-center text-xs text-[#5A6960] text-center p-3">
-                        Belum ada gambar QRIS
-                      </div>
-                    )}
-                    <label className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E6DF] bg-[#FAF9F6] text-xs font-semibold text-[#1A241E] hover:bg-[#F2F4F0] cursor-pointer">
-                      <Upload className="h-4 w-4" />
-                      <span>Ganti / Upload QRIS</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) handleAssetUpload('qris_image_url', file);
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    <label className="block text-sm font-semibold text-[#1A241E]">
                       Foto Utama Restoran (Hero)
                     </label>
                     {settingsForm.hero_image_url && (
@@ -1307,19 +1151,29 @@ export function AdminPage({
                         className="h-24 w-36 rounded-xl border border-[#E2E6DF] object-cover bg-white"
                       />
                     )}
-                    <label className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E6DF] bg-[#FAF9F6] text-xs font-semibold text-[#1A241E] hover:bg-[#F2F4F0] cursor-pointer">
-                      <Upload className="h-4 w-4" />
-                      <span>Ganti Foto Utama</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) handleAssetUpload('hero_image_url', file);
-                        }}
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E6DF] bg-[#FAF9F6] text-xs font-semibold text-[#1A241E] hover:bg-[#F2F4F0] cursor-pointer">
+                        <Upload className="h-4 w-4" />
+                        <span>Ganti Foto Utama</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) handleAssetUpload('hero_image_url', file);
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => selectTab('gallery')}
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#14452F]/25 bg-[#F2F4F0] text-xs font-semibold text-[#14452F] hover:bg-[#E7ECE5] cursor-pointer"
+                      >
+                        <Images className="h-3.5 w-3.5" />
+                        <span>Kelola Galeri Restoran &rarr;</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1380,6 +1234,27 @@ export function AdminPage({
                   </button>
                 </form>
               )}
+
+              <section className="rounded-2xl border border-[#E2E6DF] bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-[#8C6D2E]">Deployment &amp; Arsip Source Code</p>
+                  <h3 className="font-display text-lg font-semibold text-[#1A241E]">
+                    Paket Deployment VPS Ubuntu (.zip)
+                  </h3>
+                  <p className="text-xs sm:text-sm text-[#5A6960] max-w-2xl">
+                    Mengemas seluruh source code, lockfile, konfigurasi build &amp; PM2, serta panduan VPS tanpa menyertakan <code className="font-mono">node_modules</code>, database produksi, folder <code className="font-mono">uploads</code>, atau file rahasia.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={downloadingVpsZip}
+                  onClick={handleDownloadVpsZip}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#14452F] text-white text-xs sm:text-sm font-semibold hover:bg-[#0E3423] disabled:opacity-60 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>{downloadingVpsZip ? 'Menyiapkan ZIP...' : 'Unduh Paket VPS (.zip)'}</span>
+                </button>
+              </section>
             </div>
           )}
         </div>

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Calendar, CreditCard, Download, Eye, Utensils, X } from 'lucide-react';
-import type { OrderRecord, PaymentTransactionRecord } from '../../types';
+import { Calendar, Download, Eye, Utensils, X } from 'lucide-react';
+import type { OrderRecord } from '../../types';
 import {
   formatRupiah,
   getOrderMethodLabel,
@@ -11,7 +11,6 @@ import {
 
 interface AdminReportsPageProps {
   orders: OrderRecord[];
-  transactions?: PaymentTransactionRecord[];
 }
 
 type ReportRange = 'daily' | 'weekly' | 'monthly' | 'all' | 'custom';
@@ -41,7 +40,7 @@ function PaymentBadge({ status }: { status: string }) {
   );
 }
 
-export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPageProps) {
+export function AdminReportsPage({ orders }: AdminReportsPageProps) {
   const todayStr = toLocalDateStr(new Date());
   const [range, setRange] = useState<ReportRange>('monthly');
   const [customStart, setCustomStart] = useState(todayStr);
@@ -86,9 +85,9 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
     let dineInRev = 0;
     let takeawayRev = 0;
     let deliveryRev = 0;
-    let codRev = 0;
-    let qrisRev = 0;
-    let gatewayRev = 0;
+    let cashierCashRev = 0;
+    let codDeliveryRev = 0;
+    let legacyNonCashRev = 0;
 
     const menuTotals = new Map<string, { name: string; qty: number; revenue: number }>();
 
@@ -106,9 +105,13 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
       else if (ord.order_method === 'delivery') deliveryRev += ord.total;
       else takeawayRev += ord.total;
 
-      if (ord.payment_method === 'qris') qrisRev += ord.total;
-      else if (ord.payment_method === 'gateway') gatewayRev += ord.total;
-      else codRev += ord.total;
+      if (ord.payment_method === 'qris' || ord.payment_method === 'gateway') {
+        legacyNonCashRev += ord.total;
+      } else if (ord.order_method === 'delivery' || ord.payment_provider === 'cod') {
+        codDeliveryRev += ord.total;
+      } else {
+        cashierCashRev += ord.total;
+      }
 
       for (const item of ord.items) {
         const key = String(item.menu_id || item.name);
@@ -142,9 +145,9 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
       dineInRev,
       takeawayRev,
       deliveryRev,
-      codRev,
-      qrisRev,
-      gatewayRev,
+      cashierCashRev,
+      codDeliveryRev,
+      legacyNonCashRev,
       topMenus,
     };
   }, [filteredOrders]);
@@ -170,7 +173,7 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
       o.customer_whatsapp,
       getOrderMethodLabel(o.order_method),
       o.table_code || '-',
-      getPaymentMethodLabel(o.payment_method, o.payment_provider),
+      getPaymentMethodLabel(o.payment_method, o.payment_provider, o.order_method),
       getPaymentStatusLabel(o.payment_status),
       getOrderStatusLabel(o.status),
       String(o.total),
@@ -229,7 +232,7 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
               </p>
               <p className="flex flex-wrap items-center gap-2">
                 <span className="text-[#5A6960]">Pembayaran:</span>
-                <span>{getPaymentMethodLabel(selectedOrder.payment_method, selectedOrder.payment_provider)}</span>
+                <span>{getPaymentMethodLabel(selectedOrder.payment_method, selectedOrder.payment_provider, selectedOrder.order_method)}</span>
                 <PaymentBadge status={selectedOrder.payment_status} />
                 <span className="text-[#5A6960]">· Pesanan:</span>
                 <strong>{getOrderStatusLabel(selectedOrder.status)}</strong>
@@ -284,7 +287,7 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
           <div>
             <p className="text-xs font-medium text-[#8C6D2E]">Analitik &amp; Arsip Penjualan</p>
             <h2 className="font-display text-2xl font-semibold text-[#1A241E] mt-0.5">
-              Laporan Penjualan &amp; Riwayat Transaksi Pembayaran
+              Laporan Penjualan &amp; Riwayat Pesanan
             </h2>
           </div>
 
@@ -393,12 +396,13 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
           </p>
         </div>
         <div className="rounded-2xl border border-[#E2E6DF] bg-white p-5">
-          <p className="text-xs font-medium text-[#5A6960]">Metode Pembayaran</p>
+          <p className="text-xs font-medium text-[#5A6960]">Pembayaran Tunai</p>
           <p className="mt-2 font-mono text-sm font-semibold text-[#14452F] tabular-nums">
-            QRIS: {formatRupiah(analytics.qrisRev)}
+            Bayar di Kasir: {formatRupiah(analytics.cashierCashRev)}
           </p>
           <p className="mt-1 text-xs text-[#5A6960] font-mono tabular-nums">
-            Online Gateway: {formatRupiah(analytics.gatewayRev)} · Kasir: {formatRupiah(analytics.codRev)}
+            COD Delivery: {formatRupiah(analytics.codDeliveryRev)}
+            {analytics.legacyNonCashRev > 0 ? ` · Arsip Lama: ${formatRupiah(analytics.legacyNonCashRev)}` : ''}
           </p>
         </div>
       </div>
@@ -484,8 +488,8 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
                       </td>
                       <td className="px-4 py-3">
                         <div className="space-y-1">
-                          <p className="text-[11px] text-[#5A6960]">
-                            {ord.payment_method.toUpperCase()}
+                          <p className="text-[11px] font-medium text-[#1A241E]">
+                            {getPaymentMethodLabel(ord.payment_method, ord.payment_provider, ord.order_method)}
                           </p>
                           <PaymentBadge status={ord.payment_status} />
                         </div>
@@ -515,69 +519,6 @@ export function AdminReportsPage({ orders, transactions = [] }: AdminReportsPage
         </section>
       </div>
 
-      {/* Dedicated Payment Gateway Transaction Ledger */}
-      <section className="rounded-2xl border border-[#E2E6DF] bg-white overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E2E6DF] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <CreditCard className="h-4 w-4 text-[#14452F]" />
-            <h3 className="font-display text-lg font-semibold text-[#1A241E]">
-              Riwayat Transaksi Pembayaran ({transactions.length})
-            </h3>
-          </div>
-          <span className="text-xs text-[#5A6960]">
-            Tercatat otomatis di database berdasarkan nomor pesanan &amp; terverifikasi server
-          </span>
-        </div>
-
-        {transactions.length === 0 ? (
-          <div className="px-6 py-12 text-center text-sm text-[#5A6960]">
-            Belum ada riwayat transaksi pembayaran yang tercatat di database.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-[#E2E6DF] bg-[#FAF9F6] text-xs font-semibold text-[#5A6960]">
-                <tr>
-                  <th className="px-4 py-3">Referensi</th>
-                  <th className="px-4 py-3">No. Pesanan</th>
-                  <th className="px-4 py-3">Penyedia &amp; Kanal</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Terverifikasi</th>
-                  <th className="px-4 py-3 text-right">Nominal</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E2E6DF]">
-                {transactions.map((tx) => (
-                  <tr key={tx.id} className="hover:bg-[#FAF9F6]">
-                    <td className="px-4 py-3 font-mono text-xs text-[#1A241E]">
-                      {tx.merchant_reference}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs font-semibold text-[#14452F] tabular-nums">
-                      {tx.order_number}
-                      {tx.table_code && (
-                        <span className="ml-1.5 text-[#5A6960]">({tx.table_code})</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-[#5A6960]">
-                      <span className="font-semibold text-[#1A241E]">{tx.provider}</span>
-                      {tx.payment_channel && ` · ${tx.payment_channel}`}
-                    </td>
-                    <td className="px-4 py-3">
-                      <PaymentBadge status={tx.payment_status} />
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-[#5A6960] tabular-nums">
-                      {tx.verified_at ? tx.verified_at.slice(0, 19).replace('T', ' ') : '-'}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-[#14452F] tabular-nums">
-                      {formatRupiah(tx.amount)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
     </div>
   );
 }

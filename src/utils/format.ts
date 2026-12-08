@@ -58,27 +58,45 @@ export function getOrderStatusLabel(status: string): string {
   }
 }
 
-export function getPaymentMethodLabel(method: string, provider?: string): string {
-  if (method === 'gateway') {
-    if (provider === 'midtrans') return 'Pembayaran Online (Midtrans)';
-    if (provider === 'xendit') return 'Pembayaran Online (Xendit)';
-    return 'Pembayaran Online (Payment Gateway)';
+export function getCashPaymentLabelByOrderMethod(orderMethod: string): string {
+  if (orderMethod === 'delivery') {
+    return 'COD (Bayar di Tempat)';
   }
-  if (method === 'qris') return 'QRIS Restoran';
-  return 'COD / Bayar di Kasir';
+  return 'Bayar di Kasir';
+}
+
+export function getPaymentMethodLabel(
+  method: string,
+  provider?: string,
+  orderMethod?: string
+): string {
+  if (method === 'gateway') {
+    if (provider === 'midtrans') return 'Pembayaran Online (Midtrans · Arsip)';
+    if (provider === 'xendit') return 'Pembayaran Online (Xendit · Arsip)';
+    return 'Pembayaran Online (Arsip)';
+  }
+  if (method === 'qris') return 'QRIS Restoran (Arsip)';
+
+  if (orderMethod === 'delivery' || provider === 'cod') {
+    return 'COD (Bayar di Tempat)';
+  }
+  if (orderMethod === 'dine_in' || orderMethod === 'takeaway' || provider === 'cashier') {
+    return 'Bayar di Kasir';
+  }
+  return 'Bayar di Kasir / COD';
 }
 
 export function getPaymentStatusLabel(status: PaymentStatus | string): string {
   switch (status) {
     case 'paid':
-      return 'Berhasil';
+      return 'Lunas';
     case 'failed':
       return 'Gagal';
     case 'expired':
       return 'Kedaluwarsa';
     case 'pending':
     default:
-      return 'Menunggu';
+      return 'Menunggu Pembayaran';
   }
 }
 
@@ -118,16 +136,17 @@ export function buildWhatsAppOrderMessage(order: OrderRecord, settings: Restaura
   lines.push(`--------------------------------`);
   lines.push(`Subtotal: ${formatRupiah(order.subtotal)}`);
   lines.push(`*Total Pembayaran: ${formatRupiah(order.total)}*`);
-  lines.push(`Metode Pembayaran: ${getPaymentMethodLabel(order.payment_method, order.payment_provider)}`);
+  lines.push(
+    `Metode Pembayaran: ${getPaymentMethodLabel(
+      order.payment_method,
+      order.payment_provider,
+      order.order_method
+    )}`
+  );
   lines.push(`Status Pembayaran: ${getPaymentStatusLabel(order.payment_status)}`);
 
   if (order.notes) {
     lines.push(`Catatan Tambahan: ${order.notes}`);
-  }
-
-  if (order.payment_method === 'qris') {
-    lines.push('');
-    lines.push('_Saya memilih pembayaran QRIS dan akan melampirkan bukti transfer di chat ini._');
   }
 
   return lines.join('\n');

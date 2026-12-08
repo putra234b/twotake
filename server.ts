@@ -18,21 +18,14 @@ import {
   verifyTimingSafeString,
 } from './server/auth.ts';
 import { db, getAllSettings, initDatabase } from './server/db.ts';
-import {
-  createProviderCheckoutSession,
-  getGatewayReadiness,
-  mapMidtransStatus,
-  mapXenditStatus,
-  verifyMidtransSignature,
-  verifyXenditCallbackToken,
-} from './server/payment.ts';
+import { buildVpsArchiveBuffer } from './server/vpsExport.ts';
 
 dotenv.config();
 initDatabase();
 
 const app = express();
 const httpServer = http.createServer(app);
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 
 interface AuthenticatedSocket extends WebSocket {
@@ -213,6 +206,32 @@ function slugify(text: string): string {
     .replace(/-+/g, '-');
 }
 
+function isSafeImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function formatGalleryRow(row: Record<string, unknown>) {
+  return {
+    id: Number(row.id),
+    title: String(row.title || ''),
+    description: String(row.description || ''),
+    image_url: String(row.image_url || ''),
+    sort_order: Number(row.sort_order ?? 0),
+    created_at: String(row.created_at || ''),
+    updated_at: String(row.updated_at || ''),
+  };
+}
+
 // ---------------- PUBLIC API ROUTES ----------------
 
 app.get('/api/health', (_req, res) => {
@@ -223,15 +242,11 @@ app.get('/api/settings', (_req, res) => {
   res.json(getAllSettings());
 });
 
-app.get('/api/payments/public-status', (req, res) => {
-  const settings = getAllSettings();
-  const readiness = getGatewayReadiness(settings, getRequestBaseUrl(req, settings));
-  res.json({
-    provider: readiness.provider,
-    mode: readiness.mode,
-    enabled: readiness.enabled,
-    configured: readiness.configured,
-  });
+app.get('/api/gallery', (_req, res) => {
+  const rows = db
+    .prepare('SELECT id, title, description, image_url, sort_order, created_at, updated_at FROM gallery_photos ORDER BY sort_order ASC, id ASC')
+    .all() as Array<Record<string, unknown>>;
+  res.json(rows.map(formatGalleryRow));
 });
 
 app.get('/api/categories', (_req, res) => {
@@ -316,7 +331,7 @@ app.post('/api/orders', (req, res) => {
   const customerName = String(body.customer_name || '').trim();
   const customerWhatsapp = String(body.customer_whatsapp || '').trim();
   const orderMethod = String(body.order_method || '').trim();
-  const paymentMethod = String(body.payment_method || '').trim();
+  const rawPaymentMethod = String(body.payment_method || 'cod').trim().toLowerCase();
   const notes = String(body.notes || '').trim().slice(0, 500);
   const rawItems = Array.isArray(body.items) ? body.items : [];
 
@@ -332,8 +347,10 @@ app.post('/api/orders', (req, res) => {
     res.status(400).json({ error: 'Metode pemesanan tidak valid.' });
     return;
   }
-  if (!['cod', 'qris', 'gateway'].includes(paymentMethod)) {
-    res.status(400).json({ error: 'Metode pembayaran tidak valid.' });
+  if (rawPaymentMethod !== 'cod') {
+    res.status(400).json({
+      error: 'Metode pembayaran saat ini hanya mendukung pembayaran tunai (Bayar di Kasir / COD).',
+    });
     return;
   }
   if (rawItems.length === 0) {
@@ -341,14 +358,7 @@ app.post('/api/orders', (req, res) => {
     return;
   }
 
-  const currentSettings = getAllSettings();
-  const gatewayReadiness = getGatewayReadiness(currentSettings, getRequestBaseUrl(req, currentSettings));
-  if (paymentMethod === 'gateway' && (!gatewayReadiness.enabled || !gatewayReadiness.configured)) {
-    res.status(400).json({
-      error: 'Pembayaran online (Payment Gateway) belum diaktifkan atau dikonfigurasi di server.',
-    });
-    return;
-  }
+  const paymentMethod = 'cod';
 
   let tableCode: string | null = null;
   if (orderMethod === 'dine_in') {
@@ -448,12 +458,7 @@ app.post('/api/orders', (req, res) => {
       const seq = String(countRow.cnt + 1).padStart(3, '0');
       const orderNumber = `NRW-${yyyymmdd}-${seq}-${randSuffix}`;
 
-      const paymentProvider =
-        paymentMethod === 'gateway'
-          ? gatewayReadiness.provider
-          : paymentMethod === 'qris'
-          ? 'manual_qris'
-          : 'manual_cod';
+      const paymentProvider = orderMethod === 'delivery' ? 'cod' : 'cashier';
 
       const insertResult = db
         .prepare(
@@ -479,20 +484,6 @@ app.post('/api/orders', (req, res) => {
         );
 
       createdOrderId = insertResult.lastInsertRowid;
-
-      db.prepare(
-        `INSERT INTO payment_transactions (
-          order_id, order_number, provider, merchant_reference, amount, currency,
-          payment_status, payment_channel
-        ) VALUES (?, ?, ?, ?, ?, 'IDR', 'pending', ?)`
-      ).run(
-        createdOrderId,
-        orderNumber,
-        paymentProvider,
-        `PAY-${orderNumber}`,
-        total,
-        paymentMethod
-      );
     });
 
     createOrderTx();
@@ -516,331 +507,6 @@ app.post('/api/orders', (req, res) => {
   const formattedOrder = formatOrderRow(created);
   broadcastAdminEvent('order:created', formattedOrder);
   res.status(201).json(formattedOrder);
-});
-
-// ---------------- PAYMENT GATEWAY & WEBHOOK ROUTES ----------------
-
-app.post('/api/payments/create', async (req, res) => {
-  const orderNumber = String(req.body?.order_number || '').trim();
-  if (!orderNumber) {
-    res.status(400).json({ error: 'Nomor pesanan wajib disertakan.' });
-    return;
-  }
-
-  const orderRow = db
-    .prepare('SELECT * FROM orders WHERE order_number = ?')
-    .get(orderNumber) as Record<string, unknown> | undefined;
-  if (!orderRow) {
-    res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
-    return;
-  }
-
-  const currentSettings = getAllSettings();
-  const baseUrl = getRequestBaseUrl(req, currentSettings);
-  const readiness = getGatewayReadiness(currentSettings, baseUrl);
-
-  if (!readiness.enabled || !readiness.configured || readiness.provider === 'none') {
-    res.status(503).json({
-      configured: false,
-      error: 'Payment gateway belum aktif atau kredensial server belum dikonfigurasi.',
-    });
-    return;
-  }
-
-  const txRow = db
-    .prepare('SELECT * FROM payment_transactions WHERE order_id = ? ORDER BY id DESC LIMIT 1')
-    .get(Number(orderRow.id)) as Record<string, unknown> | undefined;
-
-  if (txRow && txRow.payment_status === 'paid') {
-    res.json({
-      configured: true,
-      payment_status: 'paid',
-      payment_url: String(txRow.payment_url || ''),
-      merchant_reference: String(txRow.merchant_reference),
-    });
-    return;
-  }
-
-  if (txRow && txRow.payment_status === 'pending' && txRow.payment_url) {
-    res.json({
-      configured: true,
-      payment_status: 'pending',
-      payment_url: String(txRow.payment_url),
-      snap_token: String(txRow.snap_token || ''),
-      merchant_reference: String(txRow.merchant_reference),
-    });
-    return;
-  }
-
-  const merchantRef = txRow ? String(txRow.merchant_reference) : `PAY-${orderNumber}`;
-  const providerResult = await createProviderCheckoutSession({
-    provider: readiness.provider,
-    mode: readiness.mode,
-    merchantReference: merchantRef,
-    orderNumber,
-    amount: Number(orderRow.total),
-    customerName: String(orderRow.customer_name),
-    customerWhatsapp: String(orderRow.customer_whatsapp),
-    redirectBaseUrl: baseUrl,
-  });
-
-  if (!providerResult.ok) {
-    res.status(502).json({ configured: true, error: providerResult.error || 'Gagal membuat sesi pembayaran.' });
-    return;
-  }
-
-  if (txRow) {
-    db.prepare(
-      `UPDATE payment_transactions
-       SET provider = ?, external_transaction_id = ?, payment_url = ?, snap_token = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
-       WHERE id = ?`
-    ).run(
-      readiness.provider,
-      providerResult.external_transaction_id || '',
-      providerResult.payment_url || '',
-      providerResult.snap_token || '',
-      providerResult.expires_at || null,
-      Number(txRow.id)
-    );
-  } else {
-    db.prepare(
-      `INSERT INTO payment_transactions (
-        order_id, order_number, provider, external_transaction_id, merchant_reference,
-        amount, currency, payment_status, payment_channel, payment_url, snap_token, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'IDR', 'pending', 'gateway', ?, ?, ?)`
-    ).run(
-      Number(orderRow.id),
-      orderNumber,
-      readiness.provider,
-      providerResult.external_transaction_id || '',
-      merchantRef,
-      Number(orderRow.total),
-      providerResult.payment_url || '',
-      providerResult.snap_token || '',
-      providerResult.expires_at || null
-    );
-  }
-
-  db.prepare("UPDATE orders SET payment_provider = ? WHERE id = ?").run(
-    readiness.provider,
-    Number(orderRow.id)
-  );
-
-  res.status(201).json({
-    configured: true,
-    provider: readiness.provider,
-    payment_status: 'pending',
-    merchant_reference: merchantRef,
-    payment_url: providerResult.payment_url || '',
-    snap_token: providerResult.snap_token || '',
-  });
-});
-
-app.get('/api/orders/:orderNumber/payment', (req, res) => {
-  const orderNumber = String(req.params.orderNumber || '').trim();
-  if (!orderNumber) {
-    res.status(400).json({ error: 'Nomor pesanan tidak valid.' });
-    return;
-  }
-  const orderRow = db
-    .prepare(
-      'SELECT id, order_number, total, payment_method, payment_status, payment_provider, status FROM orders WHERE order_number = ?'
-    )
-    .get(orderNumber) as Record<string, unknown> | undefined;
-
-  if (!orderRow) {
-    res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
-    return;
-  }
-
-  const txRow = db
-    .prepare(
-      'SELECT merchant_reference, provider, payment_status, payment_channel, payment_url, verified_at, expires_at, updated_at FROM payment_transactions WHERE order_id = ? ORDER BY id DESC LIMIT 1'
-    )
-    .get(Number(orderRow.id)) as Record<string, unknown> | undefined;
-
-  res.json({
-    order_number: String(orderRow.order_number),
-    total: Number(orderRow.total),
-    payment_method: String(orderRow.payment_method),
-    payment_status: String(orderRow.payment_status || 'pending'),
-    payment_provider: String(orderRow.payment_provider || 'manual'),
-    status: String(orderRow.status),
-    merchant_reference: txRow ? String(txRow.merchant_reference) : null,
-    payment_url: txRow ? String(txRow.payment_url || '') : '',
-    verified_at: txRow?.verified_at ? String(txRow.verified_at) : null,
-    expires_at: txRow?.expires_at ? String(txRow.expires_at) : null,
-    updated_at: txRow?.updated_at ? String(txRow.updated_at) : null,
-  });
-});
-
-function applyVerifiedWebhookUpdate(params: {
-  merchantOrOrderRef: string;
-  provider: 'midtrans' | 'xendit';
-  externalTxId: string;
-  amountValue: number | null;
-  newPaymentStatus: 'pending' | 'paid' | 'failed' | 'expired';
-  channel: string;
-  rawPayload: unknown;
-}): { ok: boolean; code: number; error?: string; orderId?: number } {
-  const txRow = db
-    .prepare(
-      'SELECT * FROM payment_transactions WHERE merchant_reference = ? OR order_number = ? ORDER BY id DESC LIMIT 1'
-    )
-    .get(params.merchantOrOrderRef, params.merchantOrOrderRef) as Record<string, unknown> | undefined;
-
-  if (!txRow) {
-    return { ok: false, code: 404, error: 'Transaksi pembayaran tidak ditemukan.' };
-  }
-
-  if (params.amountValue !== null && Number.isFinite(params.amountValue)) {
-    if (Math.round(params.amountValue) !== Number(txRow.amount)) {
-      return { ok: false, code: 400, error: 'Nominal pembayaran webhook tidak sesuai dengan total pesanan.' };
-    }
-  }
-
-  const orderId = Number(txRow.order_id);
-  const verifiedAt = params.newPaymentStatus === 'paid' ? new Date().toISOString() : txRow.verified_at || null;
-
-  const updateTx = db.transaction(() => {
-    db.prepare(
-      `UPDATE payment_transactions
-       SET provider = ?, external_transaction_id = ?, payment_status = ?, payment_channel = ?,
-           raw_callback_json = ?, verified_at = ?, updated_at = datetime('now', 'localtime')
-       WHERE id = ?`
-    ).run(
-      params.provider,
-      params.externalTxId,
-      params.newPaymentStatus,
-      params.channel,
-      JSON.stringify(params.rawPayload),
-      verifiedAt ? String(verifiedAt) : null,
-      Number(txRow.id)
-    );
-
-    db.prepare(
-      `UPDATE orders
-       SET payment_status = ?, payment_provider = ?
-       WHERE id = ?`
-    ).run(params.newPaymentStatus, params.provider, orderId);
-  });
-
-  updateTx();
-
-  const updatedOrderRow = db
-    .prepare(
-      `SELECT o.*, t.name as table_name
-       FROM orders o
-       LEFT JOIN tables t ON o.table_code = t.code
-       WHERE o.id = ?`
-    )
-    .get(orderId) as Record<string, unknown> | undefined;
-
-  if (updatedOrderRow) {
-    const formatted = formatOrderRow(updatedOrderRow, getMenuImageMap());
-    broadcastAdminEvent('order:updated', formatted);
-    broadcastAdminEvent('payment:updated', {
-      order_number: formatted.order_number,
-      payment_status: formatted.payment_status,
-      provider: params.provider,
-    });
-  }
-
-  return { ok: true, code: 200, orderId };
-}
-
-app.post('/api/payments/webhook/midtrans', (req, res) => {
-  const body = (req.body || {}) as {
-    order_id?: string;
-    status_code?: string;
-    gross_amount?: string;
-    signature_key?: string;
-    transaction_status?: string;
-    fraud_status?: string;
-    payment_type?: string;
-    transaction_id?: string;
-  };
-
-  const orderIdRef = String(body.order_id || '').trim();
-  const statusCode = String(body.status_code || '').trim();
-  const grossAmount = String(body.gross_amount || '').trim();
-  const signatureKey = String(body.signature_key || '').trim();
-
-  if (!verifyMidtransSignature(orderIdRef, statusCode, grossAmount, signatureKey)) {
-    res.status(403).json({ error: 'Signature Midtrans tidak valid atau server key belum terpasang.' });
-    return;
-  }
-
-  const parsedAmount = grossAmount ? Number(grossAmount) : null;
-  const nextStatus = mapMidtransStatus(
-    String(body.transaction_status || 'pending'),
-    body.fraud_status
-  );
-
-  const result = applyVerifiedWebhookUpdate({
-    merchantOrOrderRef: orderIdRef,
-    provider: 'midtrans',
-    externalTxId: String(body.transaction_id || orderIdRef),
-    amountValue: parsedAmount,
-    newPaymentStatus: nextStatus,
-    channel: String(body.payment_type || 'midtrans'),
-    rawPayload: body,
-  });
-
-  if (!result.ok) {
-    res.status(result.code).json({ error: result.error });
-    return;
-  }
-
-  res.json({ ok: true });
-});
-
-app.post('/api/payments/webhook/xendit', (req, res) => {
-  const tokenHeader = String(req.headers['x-callback-token'] || '');
-  if (!verifyXenditCallbackToken(tokenHeader)) {
-    res.status(403).json({ error: 'Callback token Xendit tidak valid atau belum terpasang.' });
-    return;
-  }
-
-  const body = (req.body || {}) as {
-    id?: string;
-    external_id?: string;
-    status?: string;
-    amount?: number;
-    paid_amount?: number;
-    payment_method?: string;
-    payment_channel?: string;
-  };
-
-  const extId = String(body.external_id || '').trim();
-  if (!extId) {
-    res.status(400).json({ error: 'external_id wajib ada pada webhook Xendit.' });
-    return;
-  }
-
-  const amountVal =
-    typeof body.paid_amount === 'number'
-      ? body.paid_amount
-      : typeof body.amount === 'number'
-      ? body.amount
-      : null;
-
-  const result = applyVerifiedWebhookUpdate({
-    merchantOrOrderRef: extId,
-    provider: 'xendit',
-    externalTxId: String(body.id || extId),
-    amountValue: amountVal,
-    newPaymentStatus: mapXenditStatus(String(body.status || 'PENDING')),
-    channel: String(body.payment_channel || body.payment_method || 'xendit'),
-    rawPayload: body,
-  });
-
-  if (!result.ok) {
-    res.status(result.code).json({ error: result.error });
-    return;
-  }
-
-  res.json({ ok: true });
 });
 
 // ---------------- ADMIN AUTH ROUTES ----------------
@@ -1129,82 +795,24 @@ app.patch('/api/admin/orders/:id/status', requireAdminAuth, (req, res) => {
   res.json(formatted);
 });
 
-app.get('/api/admin/payment-gateway/status', requireAdminAuth, (req, res) => {
-  const settings = getAllSettings();
-  res.json(getGatewayReadiness(settings, getRequestBaseUrl(req, settings)));
-});
-
-app.get('/api/admin/transactions', requireAdminAuth, (_req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT pt.*, o.customer_name, o.table_code
-       FROM payment_transactions pt
-       LEFT JOIN orders o ON pt.order_id = o.id
-       ORDER BY pt.id DESC`
-    )
-    .all() as Array<Record<string, unknown>>;
-
-  res.json(
-    rows.map((r) => ({
-      id: Number(r.id),
-      order_id: Number(r.order_id),
-      order_number: String(r.order_number),
-      provider: String(r.provider),
-      external_transaction_id: String(r.external_transaction_id || ''),
-      merchant_reference: String(r.merchant_reference),
-      amount: Number(r.amount),
-      currency: String(r.currency || 'IDR'),
-      payment_status: String(r.payment_status || 'pending'),
-      payment_channel: String(r.payment_channel || ''),
-      payment_url: String(r.payment_url || ''),
-      snap_token: String(r.snap_token || ''),
-      verified_at: r.verified_at ? String(r.verified_at) : null,
-      expires_at: r.expires_at ? String(r.expires_at) : null,
-      created_at: String(r.created_at || ''),
-      updated_at: String(r.updated_at || ''),
-      customer_name: r.customer_name ? String(r.customer_name) : undefined,
-      table_code: r.table_code ? String(r.table_code) : null,
-    }))
-  );
-});
-
-// Cashier manual settlement strictly restricted to manual COD / static QRIS orders (never gateway orders)
+// Cashier settlement toggle for cash orders (Bayar di Kasir / COD)
 app.patch('/api/admin/orders/:id/payment-manual', requireAdminAuth, (req, res) => {
   const id = Number(req.params.id);
   const nextStatus = String(req.body?.payment_status || '').trim();
   if (!['pending', 'paid', 'failed'].includes(nextStatus)) {
-    res.status(400).json({ error: 'Status pembayaran manual tidak valid.' });
+    res.status(400).json({ error: 'Status pembayaran tunai tidak valid.' });
     return;
   }
 
-  const orderRow = db.prepare('SELECT id, payment_method, payment_provider FROM orders WHERE id = ?').get(id) as
-    | { id: number; payment_method: string; payment_provider: string }
+  const orderRow = db.prepare('SELECT id FROM orders WHERE id = ?').get(id) as
+    | { id: number }
     | undefined;
   if (!orderRow) {
     res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
     return;
   }
 
-  if (
-    orderRow.payment_method === 'gateway' ||
-    ['midtrans', 'xendit'].includes(orderRow.payment_provider)
-  ) {
-    res.status(403).json({
-      error: 'Transaksi payment gateway hanya dapat diperbarui oleh callback/webhook resmi penyedia pembayaran.',
-    });
-    return;
-  }
-
-  const verifiedAt = nextStatus === 'paid' ? new Date().toISOString() : null;
-  const tx = db.transaction(() => {
-    db.prepare('UPDATE orders SET payment_status = ? WHERE id = ?').run(nextStatus, id);
-    db.prepare(
-      `UPDATE payment_transactions
-       SET payment_status = ?, verified_at = ?, updated_at = datetime('now', 'localtime')
-       WHERE order_id = ?`
-    ).run(nextStatus, verifiedAt, id);
-  });
-  tx();
+  db.prepare('UPDATE orders SET payment_status = ? WHERE id = ?').run(nextStatus, id);
 
   const updated = db
     .prepare(
@@ -1217,6 +825,101 @@ app.patch('/api/admin/orders/:id/payment-manual', requireAdminAuth, (req, res) =
   const formatted = formatOrderRow(updated, getMenuImageMap());
   broadcastAdminEvent('order:updated', formatted);
   res.json(formatted);
+});
+
+// Gallery CRUD (Admin)
+app.get('/api/admin/gallery', requireAdminAuth, (_req, res) => {
+  const rows = db
+    .prepare('SELECT id, title, description, image_url, sort_order, created_at, updated_at FROM gallery_photos ORDER BY sort_order ASC, id ASC')
+    .all() as Array<Record<string, unknown>>;
+  res.json(rows.map(formatGalleryRow));
+});
+
+app.post('/api/admin/gallery', requireAdminAuth, (req, res) => {
+  const title = String(req.body?.title || '').trim().slice(0, 120);
+  const description = String(req.body?.description || '').trim().slice(0, 500);
+  const imageUrl = String(req.body?.image_url || '').trim();
+  const sortOrderRaw = Number(req.body?.sort_order ?? 0);
+  const sortOrder = Number.isFinite(sortOrderRaw) ? Math.floor(sortOrderRaw) : 0;
+
+  if (title.length < 2) {
+    res.status(400).json({ error: 'Judul foto galeri minimal 2 karakter.' });
+    return;
+  }
+  if (!isSafeImageUrl(imageUrl)) {
+    res.status(400).json({ error: 'URL foto galeri tidak valid. Silakan unggah foto terlebih dahulu.' });
+    return;
+  }
+
+  const info = db
+    .prepare('INSERT INTO gallery_photos (title, description, image_url, sort_order) VALUES (?, ?, ?, ?)')
+    .run(title, description, imageUrl, sortOrder);
+
+  const created = db
+    .prepare('SELECT id, title, description, image_url, sort_order, created_at, updated_at FROM gallery_photos WHERE id = ?')
+    .get(info.lastInsertRowid) as Record<string, unknown>;
+
+  const formatted = formatGalleryRow(created);
+  broadcastAdminEvent('gallery:updated', formatted);
+  res.status(201).json(formatted);
+});
+
+app.put('/api/admin/gallery/:id', requireAdminAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const title = String(req.body?.title || '').trim().slice(0, 120);
+  const description = String(req.body?.description || '').trim().slice(0, 500);
+  const imageUrl = String(req.body?.image_url || '').trim();
+  const sortOrderRaw = Number(req.body?.sort_order ?? 0);
+  const sortOrder = Number.isFinite(sortOrderRaw) ? Math.floor(sortOrderRaw) : 0;
+
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'ID foto galeri tidak valid.' });
+    return;
+  }
+  if (title.length < 2) {
+    res.status(400).json({ error: 'Judul foto galeri minimal 2 karakter.' });
+    return;
+  }
+  if (!isSafeImageUrl(imageUrl)) {
+    res.status(400).json({ error: 'URL foto galeri tidak valid.' });
+    return;
+  }
+
+  const result = db
+    .prepare(
+      `UPDATE gallery_photos
+       SET title = ?, description = ?, image_url = ?, sort_order = ?, updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    )
+    .run(title, description, imageUrl, sortOrder, id);
+
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Foto galeri tidak ditemukan.' });
+    return;
+  }
+
+  const updated = db
+    .prepare('SELECT id, title, description, image_url, sort_order, created_at, updated_at FROM gallery_photos WHERE id = ?')
+    .get(id) as Record<string, unknown>;
+
+  const formatted = formatGalleryRow(updated);
+  broadcastAdminEvent('gallery:updated', formatted);
+  res.json(formatted);
+});
+
+app.delete('/api/admin/gallery/:id', requireAdminAuth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'ID foto galeri tidak valid.' });
+    return;
+  }
+  const result = db.prepare('DELETE FROM gallery_photos WHERE id = ?').run(id);
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Foto galeri tidak ditemukan.' });
+    return;
+  }
+  broadcastAdminEvent('gallery:updated', { id, deleted: true });
+  res.json({ ok: true });
 });
 
 // Category CRUD
@@ -1632,11 +1335,7 @@ app.put('/api/admin/settings', requireAdminAuth, (req, res) => {
     'production_url',
     'deployment_mode',
     'logo_url',
-    'qris_image_url',
     'hero_image_url',
-    'payment_gateway_provider',
-    'payment_gateway_mode',
-    'payment_gateway_enabled',
   ];
 
   const payload = req.body as Record<string, unknown>;
@@ -1648,30 +1347,6 @@ app.put('/api/admin/settings', requireAdminAuth, (req, res) => {
       return;
     }
     payload.deployment_mode = mode;
-  }
-
-  if (typeof payload.payment_gateway_provider === 'string') {
-    const provider = payload.payment_gateway_provider.trim();
-    if (!['none', 'midtrans', 'xendit'].includes(provider)) {
-      res.status(400).json({ error: 'Provider payment gateway harus Midtrans, Xendit, atau Nonaktif.' });
-      return;
-    }
-    payload.payment_gateway_provider = provider;
-  }
-
-  if (typeof payload.payment_gateway_mode === 'string') {
-    const gwMode = payload.payment_gateway_mode.trim();
-    if (!['sandbox', 'production'].includes(gwMode)) {
-      res.status(400).json({ error: 'Mode payment gateway harus Sandbox atau Production.' });
-      return;
-    }
-    payload.payment_gateway_mode = gwMode;
-  }
-
-  if (typeof payload.payment_gateway_enabled === 'boolean') {
-    payload.payment_gateway_enabled = payload.payment_gateway_enabled ? '1' : '0';
-  } else if (typeof payload.payment_gateway_enabled === 'string') {
-    payload.payment_gateway_enabled = payload.payment_gateway_enabled === '1' || payload.payment_gateway_enabled === 'true' ? '1' : '0';
   }
 
   if (typeof payload.production_url === 'string' && payload.production_url.trim() !== '') {
@@ -1732,12 +1407,29 @@ app.post('/api/admin/upload', requireAdminAuth, upload.single('file'), (req, res
   res.status(201).json({ url: `/uploads/${safeName}` });
 });
 
+app.get('/api/admin/export-vps-zip', requireAdminAuth, async (_req, res) => {
+  try {
+    const zipBuffer = await buildVpsArchiveBuffer(process.cwd());
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="nirwana-river-cafe-resto-vps.zip"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(zipBuffer);
+  } catch (err) {
+    console.error('Failed to build VPS ZIP export:', err);
+    res.status(500).json({ error: 'Gagal menyiapkan file ZIP deployment VPS.' });
+  }
+});
+
 app.use((err: Error, _req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (err instanceof multer.MulterError || err.message.includes('Format gambar')) {
     res.status(400).json({ error: err.message });
     return;
   }
   next(err);
+});
+
+app.use('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
 });
 
 // ---------------- VITE / STATIC SPA SERVING ----------------

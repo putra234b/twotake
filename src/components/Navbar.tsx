@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Menu, ShoppingBag, X } from 'lucide-react';
 import type { RestaurantSettings, TableRecord } from '../types';
 import { BrandLogo } from './BrandLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type AppView = 'home' | 'menu' | 'cart' | 'checkout' | 'admin';
 
@@ -149,6 +150,9 @@ export function Navbar({
             >
               Dashboard Admin
             </button>
+            <div className="pt-2 border-t border-[#E2E6DF]">
+              <PWAInstallButton variant="drawer" />
+            </div>
           </div>
         )}
       </header>

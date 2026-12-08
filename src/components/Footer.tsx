@@ -1,6 +1,7 @@
 import type { RestaurantSettings } from '../types';
 import type { AppView } from './Navbar';
 import { BrandLogo } from './BrandLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface FooterProps {
   settings: RestaurantSettings;
@@ -16,6 +17,9 @@ export function Footer({ settings, onNavigate }: FooterProps) {
             <BrandLogo logoUrl={settings.logo_url} restaurantName={settings.restaurant_name} />
             <p className="text-sm text-[#5A6960] leading-relaxed max-w-md">{settings.tagline}</p>
             <p className="text-xs text-[#5A6960] leading-relaxed">{settings.address}</p>
+            <div className="pt-2">
+              <PWAInstallButton variant="footer" />
+            </div>
           </div>
 
           <div className="md:col-span-4 space-y-2.5 text-sm">

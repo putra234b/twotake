@@ -1,8 +1,17 @@
 node_modules/
 build/
 dist/
+dev-dist/
 coverage/
+exports/
+data/
+uploads/
 .DS_Store
 *.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.zip
 .env*
 !.env.example
